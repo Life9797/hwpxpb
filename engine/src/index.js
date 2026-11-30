@@ -50,8 +50,15 @@ function setAttr(tag, name, value) {
 
 function guideText(beginXml) {
   const m = /Direction:wstring:\d+:([\s\S]*?) HelpState:/.exec(beginXml);
-  return m ? unescapeXml(m[1]).trim() : '';
+  if (m) return unescapeXml(m[1]).trim();
+  // 공문서 서식 등은 Command 가 "안내문;메모;" 꼴이다 (Clickhere:set:... 가 아님)
+  const c = /<hp:stringParam\b[^>]*\bname="Command"[^>]*>([\s\S]*?)<\/hp:stringParam>/.exec(beginXml);
+  if (!c || /^\s*Clickhere:/i.test(c[1])) return '';
+  return unescapeXml(c[1].split(';')[0]).trim();
 }
+
+/** 안내문 비교용: 공백 차이(앞뒤·줄바꿈·전각 공백 등)는 무시한다 */
+const squash = (s) => s.replace(/\s+/g, '');
 
 function contentText(fragment) {
   let out = '';
@@ -76,14 +83,14 @@ function* iterFields(xml) {
     const end = xml.lastIndexOf('<hp:ctrl>', endPos);
     const guide = guideText(xml.slice(m.index, blockEnd));
     // 에디터(rhwp)는 직접 입력해도 dirty="0" 그대로 저장한다. 내용이 안내문과 다르면 입력된 값으로 본다
-    const shown = contentText(xml.slice(start, end)).trim();
+    const shown = squash(contentText(xml.slice(start, end)));
     yield {
       name: attr(tag, 'name'),
       id: Number(id) || 0,
       tag,
       tagStart: m.index,
       guide,
-      dirty: attr(tag, 'dirty') === '1' || (shown !== '' && shown !== guide),
+      dirty: attr(tag, 'dirty') === '1' || (shown !== '' && shown !== squash(guide)),
       start,
       end,
     };
@@ -343,11 +350,13 @@ export class HwpxDocument {
       let xml = this.xml(s);
       const edits = [];
       for (const f of iterFields(xml)) {
-        if (f.dirty) continue;
+        // 속성의 안내문은 값이 있든 없든 지운다. 에디터는 내용이 빈 누름틀에 이 안내문을 빨간 글씨로 그리는데,
+        // 입력했다 지운 칸(dirty="1", 내용 없음)도 빈 칸이라 그대로 두면 안내문이 찍힌다
         const blockEnd = xml.indexOf('</hp:fieldBegin>', f.tagStart);
         const block = xml.slice(f.tagStart, blockEnd);
         const blanked = block.replace(/(Direction:wstring:(\d+):)([\s\S]*?)( HelpState:)/, (_, a, n, _t, b) => a + ' '.repeat(Number(n)) + b);
         if (blanked !== block) edits.push([f.tagStart, blockEnd, blanked]);
+        if (f.dirty) continue;
         edits.push([f.start, f.end, xml.slice(f.start, f.end).replace(TEXT_RE, '<hp:t/>')]);
       }
       edits.sort((a, b) => b[0] - a[0]);

@@ -164,6 +164,23 @@ class EngineTest(unittest.TestCase):
         v = HwpxDocument(doc.to_bytes()).extract()["values"]
         self.assertEqual((v["RESULT"], v["MEMO"], v["PT_NM"]), ("정상", "메모", ""))
 
+    def test_guide_forms_hidden_on_print(self):
+        """"안내문;메모;" 꼴 Command 도 안내문으로 보고, 입력했다 지운 칸(dirty=1, 빈 칸)의 안내문도 출력에서 숨긴다"""
+        doc = open_doc()
+        s = doc.sections[0]
+        xml = doc.xml(s).replace("Clickhere:set:40:Direction:wstring:2:성명 HelpState:wstring:0:  ", "성명;메모;")
+        xml = re.sub(r'(name="MEMO" editable="1" dirty=")0', r"\g<1>1", xml)
+        doc._set_xml(s, xml)
+        self.assertEqual(doc.extract()["values"]["PT_NM"], "")
+        doc.hide_guides()
+        xml = doc.xml(s)
+        self.assertNotIn(" 성명</hp:t>", xml)
+        self.assertIn("Direction:wstring:2:   HelpState:", xml)
+        filled = open_doc()
+        filled._set_xml(s, filled.xml(s).replace("Clickhere:set:40:Direction:wstring:2:성명 HelpState:wstring:0:  ", "성명;"))
+        filled.fill({"PT_NM": "홍길동"})
+        self.assertRegex(filled.xml(s), r'name="PT_NM"[\s\S]*?</hp:fieldBegin></hp:ctrl><hp:t>홍길동</hp:t></hp:run><hp:run charPrIDRef="37"><hp:t/>')
+
     def test_json_number_and_bool_values(self):
         doc = open_doc()
         doc.fill({"PT_NM": 175.0, "MEMO": True, "AGREE_YN": 1})
