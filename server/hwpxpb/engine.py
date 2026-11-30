@@ -66,9 +66,23 @@ def set_attr(tag: str, name: str, value: str) -> str:
     return re.sub(r"(/?>)$", lambda m: f' {name}="{escape_xml(value)}"' + m.group(1), tag, count=1)
 
 
+COMMAND_RE = re.compile(r'<hp:stringParam\b[^>]*\bname="Command"[^>]*>([\s\S]*?)</hp:stringParam>')
+
+
 def guide_text(begin_xml: str) -> str:
     m = GUIDE_RE.search(begin_xml)
-    return unescape_xml(m.group(1)).strip() if m else ""
+    if m:
+        return unescape_xml(m.group(1)).strip()
+    # 공문서 서식 등은 Command 가 "안내문;메모;" 꼴이다 (Clickhere:set:... 가 아님)
+    c = COMMAND_RE.search(begin_xml)
+    if not c or re.match(r"\s*Clickhere:", c.group(1), re.I):
+        return ""
+    return unescape_xml(c.group(1).split(";")[0]).strip()
+
+
+def squash(s: str) -> str:
+    """안내문 비교용: 공백 차이(앞뒤·줄바꿈·전각 공백 등)는 무시한다"""
+    return re.sub(r"\s+", "", s)
 
 
 def content_text(fragment: str) -> str:
@@ -95,14 +109,14 @@ def iter_fields(xml: str) -> Iterator[dict]:
         end = xml.rfind("<hp:ctrl>", 0, end_pos)
         guide = guide_text(xml[m.start():block_end])
         # 에디터(rhwp)는 직접 입력해도 dirty="0" 그대로 저장한다. 내용이 안내문과 다르면 입력된 값으로 본다
-        shown = content_text(xml[start:end]).strip()
+        shown = squash(content_text(xml[start:end]))
         yield {
             "name": attr(tag, "name"),
             "id": int(fid) if (fid or "").isdigit() else 0,
             "tag": tag,
             "tag_start": m.start(),
             "guide": guide,
-            "dirty": attr(tag, "dirty") == "1" or (shown != "" and shown != guide),
+            "dirty": attr(tag, "dirty") == "1" or (shown != "" and shown != squash(guide)),
             "start": start,
             "end": end,
         }
@@ -411,13 +425,14 @@ class HwpxDocument:
             xml = self.xml(s)
             edits: list[tuple[int, int, str]] = []
             for f in iter_fields(xml):
-                if f["dirty"]:
-                    continue
+                # 속성의 안내문은 값이 있든 없든 지운다 (입력했다 지운 칸도 에디터가 안내문을 그린다)
                 block_end = xml.find("</hp:fieldBegin>", f["tag_start"])
                 block = xml[f["tag_start"]:block_end]
                 blanked = DIRECTION_RE.sub(lambda m: m.group(1) + " " * int(m.group(2)) + m.group(4), block, count=1)
                 if blanked != block:
                     edits.append((f["tag_start"], block_end, blanked))
+                if f["dirty"]:
+                    continue
                 edits.append((f["start"], f["end"], TEXT_RE.sub("<hp:t/>", xml[f["start"]:f["end"]])))
             self._set_xml(s, _apply_edits(xml, edits))
         return self

@@ -121,6 +121,25 @@ test('hideGuides: 빈 칸의 안내문만 지우고 입력된 값은 둔다 (출
   assert.equal(v.PT_NM, '');
 });
 
+test('누름틀 안내문: "안내문;메모;" 꼴 Command 도 안내문으로 보고, 입력했다 지운 칸의 안내문도 출력에서 숨긴다', () => {
+  const doc = open();
+  const sec = 'Contents/section0.xml';
+  let xml = doc.xml(sec)
+    .replace(/Clickhere:set:40:Direction:wstring:2:성명 HelpState:wstring:0:  /, '성명;메모;')
+    .replace(/(name="MEMO" editable="1" dirty=")0/, '$11');
+  doc.entries[sec] = new TextEncoder().encode(xml);
+  assert.equal(doc.extract().values.PT_NM, '');
+  doc.hideGuides();
+  xml = doc.xml(sec);
+  assert.ok(!xml.includes(' 성명</hp:t>'));
+  assert.ok(xml.includes('Direction:wstring:2:   HelpState:')); // MEMO(dirty=1, 빈 칸)의 안내문
+  const filled = open();
+  filled.entries[sec] = new TextEncoder().encode(filled.xml(sec).replace(/Clickhere:set:40:Direction:wstring:2:성명 HelpState:wstring:0:  /, '성명;'));
+  filled.fill({ PT_NM: '홍길동' });
+  // 안내문 run(빨간 글씨 charPr 37)이 아니라 누름틀 시작 run 에 값이 들어간다
+  assert.match(filled.xml(sec), /name="PT_NM"[\s\S]*?<\/hp:fieldBegin><\/hp:ctrl><hp:t>홍길동<\/hp:t><\/hp:run><hp:run charPrIDRef="37"><hp:t\/>/);
+});
+
 test('columns: 문서 순서와 넣은 순서(누름틀 id 순 → 양식 개체 tabOrder 순)', () => {
   const d = open();
   const doc = d.columns();
