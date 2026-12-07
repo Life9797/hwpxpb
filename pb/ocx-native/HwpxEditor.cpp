@@ -43,6 +43,7 @@ using Microsoft::WRL::Callback;
 namespace {
 
 const wchar_t* const kHost = L"hwpxpb.local";
+const wchar_t* const kBusy = L"저장 확인 창이 열려 있습니다 (사용자 응답을 기다리는 중)";
 const UINT WM_HWPX_EVENTS = WM_APP + 0x48;
 
 std::wstring Str(BSTR b) { return b ? std::wstring(b, SysStringLen(b)) : std::wstring(); }
@@ -220,6 +221,32 @@ std::wstring Sep(BSTR s) {
 class CHwpxEditor;
 
 namespace {
+
+// PC 에 저장하는 설정 (HKCU\Software\hwpxpb)
+const wchar_t* const kSettingsKey = L"Software\\hwpxpb";
+const wchar_t* const kOcclusionValue = L"OcclusionDetection";
+
+/** 창 가림 감지 설정. 기본 켜짐(1). SetOcclusionDetection 으로 바꾼다 */
+bool OcclusionDetectionSetting() {
+	CRegKey key;
+	DWORD v = 1;
+	if (key.Open(HKEY_CURRENT_USER, kSettingsKey, KEY_READ) == ERROR_SUCCESS) {
+		DWORD read = 1;
+		if (key.QueryDWORDValue(kOcclusionValue, read) == ERROR_SUCCESS) v = read;
+	}
+	return v != 0;
+}
+
+/**
+ * WebView2 브라우저 인자 (아래 환경 만들기에서 설명). --disable-features 는 한 번만 써야 한다 (뒤의 것만 적용됨).
+ * CalculateNativeWinOcclusion: 창이 가려졌다고 판단하면 그리기를 멈추는 기능. PB 디버거로 멈추거나 한 줄씩 진행할 때
+ * 가려짐으로 잡혀 다시 보여도 화면이 비는 일이 있다. 설정(SetOcclusionDetection(false))으로 끌 수 있다.
+ */
+std::wstring BrowserArgs() {
+	std::wstring features = L"msSmartScreenProtection";
+	if (!OcclusionDetectionSetting()) features += L",CalculateNativeWinOcclusion";
+	return L"--disable-features=" + features + L" --disable-background-networking --disable-component-update --no-first-run";
+}
 
 struct View {
 	enum State { Starting, InUse, Resetting, Parked };
@@ -423,10 +450,10 @@ void GetEnvironment(const std::wstring& fixedDir, bool useFixed, const std::wstr
 		for (auto& f : waiting) f(hr, env);
 	};
 
-	// 폐쇄망·느린 PC 에서 시작을 늦추는 백그라운드 네트워크 기능은 끈다 (평판 검사, 구성요소 업데이트 등)
+	// 폐쇄망·느린 PC 에서 시작을 늦추는 백그라운드 네트워크 기능은 끈다 (평판 검사, 구성요소 업데이트 등).
+	// 창 가림 감지는 설정에 따른다 (BrowserArgs)
 	auto options = Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>();
-	options->put_AdditionalBrowserArguments(
-		L"--disable-features=msSmartScreenProtection --disable-background-networking --disable-component-update --no-first-run");
+	options->put_AdditionalBrowserArguments(BrowserArgs().c_str());
 
 	HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(useFixed ? fixedDir.c_str() : nullptr, dataDir.c_str(), options.Get(),
 		Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
@@ -589,6 +616,9 @@ public:
 	}
 
 	STDMETHOD(OpenBase64)(BSTR base64, BSTR fileName, BSTR mode, VARIANT_BOOL* result) {
+		// 이전에 닫은 문서(ClosedDocumentBase64)는 새 문서를 열면 버린다 (큰 문서를 계속 들고 있지 않게)
+		m_closedDoc.clear();
+		m_closeResult.clear();
 		std::wstring name = Str(fileName);
 		if (name.empty()) name = L"document.hwpx";
 		return Ret(result, Call(L"open", {Js(Str(base64)), Js(name), Js(Mode(mode))}).ok);
@@ -735,9 +765,105 @@ public:
 		return Ret(result, Call(L"setMode", {Js(edit != VARIANT_FALSE ? L"edit" : L"form")}).ok);
 	}
 
-	/** 문서 닫기: 빈 화면으로 바꾼다. 권한·모드·키 설정은 그대로. 다시 Open 하기 전까지 값 읽기·저장·인쇄는 실패 */
-	STDMETHOD(CloseDocument)(VARIANT_BOOL* result) {
-		return Ret(result, Call(L"close", {}).ok);
+	/**
+	 * 문서 닫기: 빈 화면으로 바꾼다. 권한·모드·키 설정은 그대로. 다시 Open 하기 전까지 값 읽기·저장·인쇄는 실패.
+	 * askSave = false: 묻지 않고 저장 없이 닫는다.
+	 * askSave = true: 사용자가 고쳤으면 에디터 화면에 "저장할까요?" (예/아니오/취소) 를 띄운다.
+	 *   결과는 CloseResult. "save" 면 ClosedDocumentBase64 / SaveClosedDocument 로 저장한다.
+	 *   취소하면 false (문서는 그대로, LastError 는 빈 문자열). 사용자가 답할 때까지 TimeoutSeconds 없이 기다린다.
+	 */
+	STDMETHOD(CloseDocument)(VARIANT_BOOL askSave, VARIANT_BOOL* result) {
+		// 저장 확인 창이 이미 떠 있다 (그 창을 기다리는 동안 PB 단추로 다시 부름). 바깥 호출의 상태는 건드리지 않는다
+		if (m_waitForever) return Ret(result, Fail(kBusy));
+		bool ask = askSave != VARIANT_FALSE;
+		m_closeResult.clear();
+		m_closedDoc.clear();
+		m_lastError.clear();
+		if (ask) m_waitForever = true;
+		Result r = Call(L"close", {ask ? L"true" : L"false"},
+			L"function(o){return (o.closed?(o.save?'save':'nosave'):'cancel')+'|'+(o.document||'')}");
+		m_waitForever = false;
+		if (!r.ok) return Ret(result, false);
+		size_t bar = r.payload.find(L'|');
+		m_closeResult = r.payload.substr(0, bar);
+		if (bar != std::wstring::npos) m_closedDoc = r.payload.substr(bar + 1);
+		if (m_closeResult != L"cancel") QueueEvent(4, m_closeResult);
+		return Ret(result, m_closeResult != L"cancel");
+	}
+
+	STDMETHOD(get_CloseResult)(BSTR* value) { return Ret(value, m_closeResult); }
+	STDMETHOD(get_ClosedDocumentBase64)(BSTR* value) { return Ret(value, m_closedDoc); }
+
+	/** CloseResult 가 "save" 일 때 닫은 문서를 파일로 저장한다 */
+	STDMETHOD(SaveClosedDocument)(BSTR path, VARIANT_BOOL* result) {
+		if (m_closedDoc.empty()) return Ret(result, Fail(L"저장할 문서가 없습니다 (CloseResult 가 save 가 아닙니다)"));
+		std::vector<BYTE> data;
+		if (!FromBase64(m_closedDoc, data)) return Ret(result, Fail(L"문서 내용을 풀 수 없습니다"));
+		std::wstring err;
+		return Ret(result, WriteAll(Str(path), data, err) || Fail(err));
+	}
+
+	/** 사용자가 문서를 고쳤는지 (값 대입 SetFields 는 고침으로 치지 않는다) */
+	STDMETHOD(IsModified)(VARIANT_BOOL* result) {
+		Result r = Call(L"isModified", {}, L"function(o){return o.modified?'1':'0'}");
+		return Ret(result, r.ok && r.payload == L"1");
+	}
+
+	/** 좌우 여백을 뺀 본문 폭을 화면 폭에 맞춘다 (세로는 스크롤) */
+	STDMETHOD(FitWidth)(VARIANT_BOOL* result) {
+		return Ret(result, Call(L"fitWidth", {}).ok);
+	}
+
+	STDMETHOD(get_AutoFit)(VARIANT_BOOL* value) { return Ret(value, m_autoFit); }
+	STDMETHOD(put_AutoFit)(VARIANT_BOOL value) {
+		m_autoFit = value != VARIANT_FALSE;
+		if (m_ready) Call(L"setAutoFit", {m_autoFit ? L"true" : L"false"});
+		return S_OK;
+	}
+
+	/**
+	 * 에디터 단축키(Ctrl·Alt 조합, F1~F24) 잠금. 글자 입력·방향키·Tab·Enter 와 양식 이동 키는 그대로.
+	 * allow: 잠금 중에도 허용할 키를 쉼표로 (예: "Ctrl+C,Ctrl+V,Ctrl+Z"). "" 이면 허용 키 없음
+	 */
+	STDMETHOD(SetShortcutLockModes)(VARIANT_BOOL on, BSTR allow, VARIANT_BOOL* result) {
+		bool lock = on != VARIANT_FALSE;
+		std::wstring keys = Str(allow);
+		if (!Call(L"setShortcutLockModes", {lock ? L"true" : L"false", Js(keys)}).ok) return Ret(result, false);
+		m_shortcutLock = lock;
+		m_shortcutAllow = keys;
+		return Ret(result, true);
+	}
+	STDMETHOD(GetShortcutLockModes)(VARIANT_BOOL* result) { return Ret(result, m_shortcutLock); }
+
+	/**
+	 * 창 가림 감지 켜기/끄기 (기본 켜짐). PC 에 저장되고, 브라우저 인자라서 다음 실행부터 적용된다
+	 * (같은 프로세스의 에디터는 처음 만든 WebView2 를 함께 쓴다). 디버거로 멈출 때 화면이 비면 끈다.
+	 */
+	STDMETHOD(SetOcclusionDetection)(VARIANT_BOOL on, VARIANT_BOOL* result) {
+		CRegKey key;
+		LONG rc = key.Create(HKEY_CURRENT_USER, kSettingsKey);
+		if (rc == ERROR_SUCCESS) rc = key.SetDWORDValue(kOcclusionValue, on != VARIANT_FALSE ? 1 : 0);
+		if (rc != ERROR_SUCCESS) {
+			Fail(L"설정을 저장하지 못했습니다" + HrText(HRESULT_FROM_WIN32(rc)));
+			return Ret(result, false);
+		}
+		return Ret(result, true);
+	}
+	STDMETHOD(GetOcclusionDetection)(VARIANT_BOOL* result) { return Ret(result, OcclusionDetectionSetting()); }
+
+	/** 복구용 자동 저장. 기본 true. 바꾼 값은 PC 에 저장되어 다음 실행에도 쓰인다 (끄면 남은 복구본도 지움) */
+	STDMETHOD(get_RecoveryEnabled)(VARIANT_BOOL* value) {
+		if (!m_recoverySet && m_ready) {
+			Result r = Call(L"getRecovery", {}, L"function(o){return o.recovery?'1':'0'}");
+			if (r.ok) return Ret(value, r.payload == L"1");
+		}
+		return Ret(value, m_recovery);
+	}
+	STDMETHOD(put_RecoveryEnabled)(VARIANT_BOOL value) {
+		m_recovery = value != VARIANT_FALSE;
+		m_recoverySet = true;
+		if (m_ready) Call(L"setRecovery", {m_recovery ? L"true" : L"false"});
+		return S_OK;
 	}
 
 	/** 지금 모드: form | edit | view */
@@ -756,19 +882,43 @@ public:
 	}
 
 	/** 대화상자 없이 바로 인쇄. printerName 이 빈 문자열이면 기본 프린터 */
+	/**
+	 * 대화상자 없이 바로 인쇄. printerName 이 "" 이거나, 이 PC 에 없는 프린터이거나, 쓸 수 없는 프린터면
+	 * Windows 기본 프린터로 인쇄한다.
+	 */
 	STDMETHOD(PrintTo)(BSTR printerName, long copies, VARIANT_BOOL* result) {
 		if (!Call(L"preparePrint", {}).ok) return Ret(result, false);
 		CComQIPtr<ICoreWebView2_16> w16(m_web);
-		CComPtr<ICoreWebView2PrintSettings> settings;
-		if (!w16 || !NewPrintSettings(settings)) return Ret(result, Fail(L"이 WebView2 런타임은 바로 인쇄를 지원하지 않습니다 (109 이상 필요)"));
+		CComPtr<ICoreWebView2PrintSettings> probe;
+		if (!w16 || !NewPrintSettings(probe)) return Ret(result, Fail(L"이 WebView2 런타임은 바로 인쇄를 지원하지 않습니다 (109 이상 필요)"));
 		std::wstring printer = Str(printerName);
+		if (!printer.empty() && !PrinterInstalled(printer)) printer.clear();  // 없는 프린터 → 기본 프린터
+		HRESULT code = S_OK;
+		COREWEBVIEW2_PRINT_STATUS status = PrintOnce(w16, printer, copies, code);
+		if (status == COREWEBVIEW2_PRINT_STATUS_PRINTER_UNAVAILABLE && !printer.empty()) {
+			printer.clear();  // 설치는 됐지만 쓸 수 없는 프린터 → 기본 프린터로 한 번 더
+			status = PrintOnce(w16, printer, copies, code);
+		}
+		if (SUCCEEDED(code) && status == COREWEBVIEW2_PRINT_STATUS_SUCCEEDED) return Ret(result, true);
+		if (status == COREWEBVIEW2_PRINT_STATUS_PRINTER_UNAVAILABLE) return Ret(result, Fail(L"기본 프린터를 쓸 수 없습니다"));
+		if (FAILED(code) && code != E_ABORT) return Ret(result, Fail(L"인쇄 실패" + HrText(code)));
+		return Ret(result, Fail(L"인쇄 실패"));
+	}
+
+	/** 한 번 인쇄해 결과 상태를 돌려준다. printer 가 "" 이면 기본 프린터. 시작 실패·시간 초과는 code 에 */
+	COREWEBVIEW2_PRINT_STATUS PrintOnce(ICoreWebView2_16* w16, const std::wstring& printer, long copies, HRESULT& code) {
+		code = S_OK;
+		CComPtr<ICoreWebView2PrintSettings> settings;
+		if (!NewPrintSettings(settings)) {
+			code = E_FAIL;
+			return COREWEBVIEW2_PRINT_STATUS_OTHER_ERROR;
+		}
 		CComQIPtr<ICoreWebView2PrintSettings2> s2(settings);
 		if (s2) {
 			if (!printer.empty()) s2->put_PrinterName(printer.c_str());
 			s2->put_Copies(copies < 1 ? 1 : copies);
 		}
 		bool done = false;
-		HRESULT code = S_OK;
 		COREWEBVIEW2_PRINT_STATUS status = COREWEBVIEW2_PRINT_STATUS_OTHER_ERROR;
 		HRESULT hr = w16->Print(settings,
 			Callback<ICoreWebView2PrintCompletedHandler>([&](HRESULT c, COREWEBVIEW2_PRINT_STATUS s) -> HRESULT {
@@ -777,11 +927,36 @@ public:
 				done = true;
 				return S_OK;
 			}).Get());
-		if (FAILED(hr)) return Ret(result, Fail(L"인쇄 실패" + HrText(hr)));
-		if (!Wait([&done] { return done; })) return Ret(result, Fail(L"인쇄 시간 초과"));
-		if (SUCCEEDED(code) && status == COREWEBVIEW2_PRINT_STATUS_SUCCEEDED) return Ret(result, true);
-		if (status == COREWEBVIEW2_PRINT_STATUS_PRINTER_UNAVAILABLE) return Ret(result, Fail(L"프린터를 쓸 수 없습니다: " + printer));
-		return Ret(result, Fail(L"인쇄 실패" + HrText(code)));
+		if (FAILED(hr)) {
+			code = hr;
+			return COREWEBVIEW2_PRINT_STATUS_OTHER_ERROR;
+		}
+		if (!Wait([&done] { return done; })) {
+			code = HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+			return COREWEBVIEW2_PRINT_STATUS_OTHER_ERROR;
+		}
+		return status;
+	}
+
+	/** 설치된 프린터 이름 목록 (로컬 + 네트워크 연결) */
+	static std::vector<std::wstring> PrinterNames() {
+		std::vector<std::wstring> names;
+		DWORD needed = 0, count = 0;
+		const DWORD flags = PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS;
+		EnumPrintersW(flags, nullptr, 4, nullptr, 0, &needed, &count);
+		if (!needed) return names;
+		std::vector<BYTE> buf(needed);
+		if (EnumPrintersW(flags, nullptr, 4, buf.data(), needed, &needed, &count)) {
+			auto* info = reinterpret_cast<PRINTER_INFO_4W*>(buf.data());
+			for (DWORD i = 0; i < count; i++) names.push_back(info[i].pPrinterName ? info[i].pPrinterName : L"");
+		}
+		return names;
+	}
+
+	static bool PrinterInstalled(const std::wstring& name) {
+		for (auto& n : PrinterNames())
+			if (_wcsicmp(n.c_str(), name.c_str()) == 0) return true;
+		return false;
 	}
 
 	/** Windows 프린터 선택 창. 고른 프린터 이름을 돌려준다 (취소하면 "") */
@@ -803,17 +978,10 @@ public:
 
 	/** 설치된 프린터 이름 (줄바꿈으로 구분) */
 	STDMETHOD(GetPrinters)(BSTR* result) {
-		DWORD needed = 0, count = 0;
-		const DWORD flags = PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS;
-		EnumPrintersW(flags, nullptr, 4, nullptr, 0, &needed, &count);
-		std::vector<BYTE> buf(needed ? needed : 1);
 		std::wstring names;
-		if (needed && EnumPrintersW(flags, nullptr, 4, buf.data(), needed, &needed, &count)) {
-			auto* info = reinterpret_cast<PRINTER_INFO_4W*>(buf.data());
-			for (DWORD i = 0; i < count; i++) {
-				if (!names.empty()) names += L"\n";
-				names += info[i].pPrinterName ? info[i].pPrinterName : L"";
-			}
+		for (auto& n : PrinterNames()) {
+			if (!names.empty()) names += L"\n";
+			names += n;
 		}
 		return Ret(result, names);
 	}
@@ -922,6 +1090,14 @@ private:
 	bool m_allowEdit = false;
 	bool m_showMenu = false;
 	std::wstring m_groupSep = L"|";
+	bool m_autoFit = false;
+	bool m_shortcutLock = false;
+	std::wstring m_shortcutAllow;   // 잠금 중에도 허용할 키
+	bool m_recovery = true;
+	bool m_recoverySet = false;   // PB 가 RecoveryEnabled 를 정했는지 (안 정했으면 PC 에 저장된 값을 그대로 쓴다)
+	bool m_waitForever = false;   // 저장 확인 창처럼 사용자가 답할 때까지 기다리는 호출
+	std::wstring m_closeResult;   // 마지막 CloseDocument 결과: save / nosave / cancel
+	std::wstring m_closedDoc;     // CloseResult 가 save 일 때 닫은 문서(base64)
 	int m_callDepth = 0;
 	std::map<int, Result> m_results;
 	std::vector<PendingEvent> m_events;
@@ -964,6 +1140,9 @@ private:
 		for (auto& e : events) {
 			if (e.id == 1) {
 				FireDispEvent(1, nullptr, 0);
+			} else if (e.id == 4) {
+				CComVariant arg(e.a.c_str());
+				FireDispEvent(4, &arg, 1);
 			} else if (e.id == 2) {
 				CComVariant args[2] = {CComVariant(e.b.c_str()), CComVariant(e.a.c_str())};  // table, fileName (역순)
 				FireDispEvent(2, args, 2);
@@ -1145,7 +1324,10 @@ private:
 			L"window.hwpBridge.setGroupSep(" + Js(m_groupSep) +
 			L").then(function(){return window.hwpBridge.setShowMenu(" + (m_showMenu ? L"true" : L"false") +
 			L");}).then(function(){return window.hwpBridge.setPermission(" + (m_allowEdit ? L"true" : L"false") +
-			L");}).then(function(){window.chrome.webview.postMessage(JSON.stringify({event:'permissionsReady'}));})"
+			L");}).then(function(){return window.hwpBridge.setAutoFit(" + (m_autoFit ? L"true" : L"false") +
+			L");}).then(function(){return window.hwpBridge.setShortcutLockModes(" + (m_shortcutLock ? L"true" : L"false") + L"," + Js(m_shortcutAllow) +
+			L");})" + (m_recoverySet ? std::wstring(L".then(function(){return window.hwpBridge.setRecovery(") + (m_recovery ? L"true" : L"false") + L");})" : std::wstring()) +
+			L".then(function(){window.chrome.webview.postMessage(JSON.stringify({event:'permissionsReady'}));})"
 			L".catch(function(e){window.chrome.webview.postMessage(JSON.stringify({event:'permissionError',message:String(e&&e.message||e)}));});";
 		m_web->ExecuteScript(script.c_str(), nullptr);
 	}
@@ -1362,7 +1544,10 @@ private:
 				}).Get(),
 			&token);
 		m_status = L"에디터 화면 여는 중: " + folder;
-		m_web->Navigate((std::wstring(L"https://") + kHost + L"/index.html").c_str());
+		// RecoveryEnabled 를 화면을 열기 전에 정했으면 주소로 넘긴다. 에디터는 시작하자마자 복구를 묻기 때문
+		std::wstring url = std::wstring(L"https://") + kHost + L"/index.html";
+		if (m_recoverySet) url += m_recovery ? L"?recovery=1" : L"?recovery=0";
+		m_web->Navigate(url.c_str());
 	}
 
 	void OnNavigationCompleted(bool ok, COREWEBVIEW2_WEB_ERROR_STATUS st) {
@@ -1491,6 +1676,12 @@ private:
 	 */
 	Result Call(const wchar_t* method, std::initializer_list<std::wstring> args, const std::wstring& post = L"") {
 		Result r;
+		// 저장 확인 창(CloseDocument(true))이 사용자 답을 기다리는 동안 PB 가 부른 다른 호출은 받지 않는다
+		if (m_waitForever && m_callDepth > 0) {
+			r.error = kBusy;
+			Fail(r.error);
+			return r;
+		}
 		if (!m_ready || !m_web) {
 			r.error = L"에디터가 아직 준비되지 않았습니다 (Ready 이벤트 후 호출하세요)";
 			Fail(r.error);
@@ -1536,7 +1727,9 @@ private:
 	bool Wait(F done) {
 		ULONGLONG until = GetTickCount64() + static_cast<ULONGLONG>(m_timeout > 0 ? m_timeout : 60) * 1000;
 		while (!done()) {
-			if (GetTickCount64() > until) return false;
+			if (m_waitForever) {
+				if (!m_web || !IsWindow()) return false;  // 기다리는 동안 컨트롤이 닫혔다
+			} else if (GetTickCount64() > until) return false;
 			MSG msg;
 			while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
 				if (msg.message == WM_QUIT) {

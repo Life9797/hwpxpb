@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { unzipSync, strFromU8 } from 'fflate';
-import { HwpxDocument } from '../src/index.js';
+import { HwpxDocument, replaceText } from '../src/index.js';
 import { makeHwpx } from './fixture.js';
 
 const open = () => new HwpxDocument(makeHwpx());
@@ -121,6 +121,25 @@ test('hideGuides: 빈 칸의 안내문만 지우고 입력된 값은 둔다 (출
   assert.equal(v.PT_NM, '');
 });
 
+test('누름틀 안내문: "안내문;메모;" 꼴 Command 도 안내문으로 보고, 입력했다 지운 칸의 안내문도 출력에서 숨긴다', () => {
+  const doc = open();
+  const sec = 'Contents/section0.xml';
+  let xml = doc.xml(sec)
+    .replace(/Clickhere:set:40:Direction:wstring:2:성명 HelpState:wstring:0:  /, '성명;메모;')
+    .replace(/(name="MEMO" editable="1" dirty=")0/, '$11');
+  doc.entries[sec] = new TextEncoder().encode(xml);
+  assert.equal(doc.extract().values.PT_NM, '');
+  doc.hideGuides();
+  xml = doc.xml(sec);
+  assert.ok(!xml.includes(' 성명</hp:t>'));
+  assert.ok(xml.includes('Direction:wstring:2:   HelpState:')); // MEMO(dirty=1, 빈 칸)의 안내문
+  const filled = open();
+  filled.entries[sec] = new TextEncoder().encode(filled.xml(sec).replace(/Clickhere:set:40:Direction:wstring:2:성명 HelpState:wstring:0:  /, '성명;'));
+  filled.fill({ PT_NM: '홍길동' });
+  // 안내문 run(빨간 글씨 charPr 37)이 아니라 누름틀 시작 run 에 값이 들어간다
+  assert.match(filled.xml(sec), /name="PT_NM"[\s\S]*?<\/hp:fieldBegin><\/hp:ctrl><hp:t>홍길동<\/hp:t><\/hp:run><hp:run charPrIDRef="37"><hp:t\/>/);
+});
+
 test('columns: 문서 순서와 넣은 순서(누름틀 id 순 → 양식 개체 tabOrder 순)', () => {
   const d = open();
   const doc = d.columns();
@@ -152,4 +171,57 @@ test('누름틀 묶음: 컬럼__x 누름틀은 컬럼 하나로 묶어 "|" 로 �
   doc.fill({ ADDR: '대구,중구,동성로' }, { groupSep: ',' });
   assert.equal(new HwpxDocument(doc.toBytes()).extract().values.ADDR, '대구|중구|동성로');
   assert.equal(new HwpxDocument(doc.toBytes()).extract({ groupSep: ',' }).values.ADDR, '대구,중구,동성로');
+});
+
+test('extract: 에디터에서 직접 입력해 dirty="0" 인 채로 저장된 누름틀도 값을 돌려준다', () => {
+  const doc = new HwpxDocument(makeHwpx());
+  const name = 'Contents/section0.xml';
+  // rhwp 는 입력해도 dirty 를 안 바꾸고 안내문 자리에 값을 쓴다
+  const xml = strFromU8(doc.entries[name]).replace('<hp:t> 성명</hp:t>', '<hp:t>KIM</hp:t>');
+  doc.entries[name] = new TextEncoder().encode(xml);
+  const values = doc.extract().values;
+  assert.equal(values.PT_NM, 'KIM');
+  assert.equal(values.MEMO, '');
+  // 인쇄용 안내문 지우기에서 입력값이 지워지지 않는다
+  assert.match(strFromU8(doc.hideGuides().entries[name]), /<hp:t>KIM<\/hp:t>/);
+});
+
+test('replaceText: XML 전체 일괄 치환, wstring 길이 보정, 함수 호출형', () => {
+  const doc = open();
+  doc.entries['Contents/section0.xml'] = new TextEncoder().encode(
+    new TextDecoder().decode(doc.entries['Contents/section0.xml']) + '<x a="ptinfo">Name:wstring:9:ptinfo_nm z</x>');
+  doc.replaceText({ ptinfo: 'ptif', '': 'x' });
+  const xml = doc.xml('Contents/section0.xml');
+  assert.ok(!xml.includes('ptinfo'));
+  assert.ok(xml.includes('<x a="ptif">Name:wstring:7:ptif_nm z</x>'));
+  assert.equal(doc.replaced, 2);
+  const out = new HwpxDocument(replaceText(doc.toBytes(), { ptif: '홍' }));
+  assert.ok(out.xml('Contents/section0.xml').includes('Name:wstring:4:홍_nm z'));
+  assert.equal(out.extract().values.RESULT, '정상');
+});
+
+test('HWPX 가 아닌 입력은 이유를 알려 준다', () => {
+  const msg = (u8) => { try { new HwpxDocument(u8); } catch (e) { return e.message; } };
+  assert.match(msg(new Uint8Array()), /비어 있습니다/);
+  assert.match(msg(new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 1])), /HWP\(바이너리\)/);
+  assert.match(msg(makeHwpx().subarray(0, 100)), /손상됐거나 덜 저장/);
+  assert.match(msg(new Uint8Array([1, 2, 3, 4, 5])), /DRM/);
+});
+
+test('columns keep: 이전 순서 유지, 새 컬럼은 뒤에, 없어진 컬럼은 빠짐', () => {
+  const d = open();
+  const all = d.columns('created');
+  const prev = ['GONE', ...all.slice(1).reverse()].join('\t');
+  assert.deepEqual(d.columns('keep:' + prev), [...all.slice(1).reverse(), all[0]]);
+  assert.deepEqual(d.columns('keep:'), all);
+});
+
+test('fill: 컬럼 이름은 대소문자를 가리지 않는다 (PB DW 컬럼명은 소문자)', () => {
+  const doc = new HwpxDocument(makeHwpx());
+  const r = doc.fill({ pt_nm: '홍길동', Agree_Yn: 'Y', sex_cd: 'F', no_such: 'x' });
+  assert.deepEqual(r.unknown, ['no_such']);
+  const v = doc.extract().values;
+  assert.equal(v.PT_NM, '홍길동');
+  assert.equal(v.AGREE_YN, 'Y');
+  assert.equal(v.SEX_CD, 'F');
 });

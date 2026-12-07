@@ -16,7 +16,7 @@ from __future__ import annotations
 import io
 import re
 import zipfile
-from typing import Any, Iterator
+from typing import Any, Iterator, Optional
 
 SEP = "__"
 GROUP_SEP = "|"  # 누름틀 묶음 값의 기본 구분자
@@ -66,9 +66,23 @@ def set_attr(tag: str, name: str, value: str) -> str:
     return re.sub(r"(/?>)$", lambda m: f' {name}="{escape_xml(value)}"' + m.group(1), tag, count=1)
 
 
+COMMAND_RE = re.compile(r'<hp:stringParam\b[^>]*\bname="Command"[^>]*>([\s\S]*?)</hp:stringParam>')
+
+
 def guide_text(begin_xml: str) -> str:
     m = GUIDE_RE.search(begin_xml)
-    return unescape_xml(m.group(1)).strip() if m else ""
+    if m:
+        return unescape_xml(m.group(1)).strip()
+    # 공문서 서식 등은 Command 가 "안내문;메모;" 꼴이다 (Clickhere:set:... 가 아님)
+    c = COMMAND_RE.search(begin_xml)
+    if not c or re.match(r"\s*Clickhere:", c.group(1), re.I):
+        return ""
+    return unescape_xml(c.group(1).split(";")[0]).strip()
+
+
+def squash(s: str) -> str:
+    """안내문 비교용: 공백 차이(앞뒤·줄바꿈·전각 공백 등)는 무시한다"""
+    return re.sub(r"\s+", "", s)
 
 
 def content_text(fragment: str) -> str:
@@ -93,13 +107,16 @@ def iter_fields(xml: str) -> Iterator[dict]:
         if end_pos < 0:
             continue
         end = xml.rfind("<hp:ctrl>", 0, end_pos)
+        guide = guide_text(xml[m.start():block_end])
+        # 에디터(rhwp)는 직접 입력해도 dirty="0" 그대로 저장한다. 내용이 안내문과 다르면 입력된 값으로 본다
+        shown = squash(content_text(xml[start:end]))
         yield {
             "name": attr(tag, "name"),
             "id": int(fid) if (fid or "").isdigit() else 0,
             "tag": tag,
             "tag_start": m.start(),
-            "guide": guide_text(xml[m.start():block_end]),
-            "dirty": attr(tag, "dirty") == "1",
+            "guide": guide,
+            "dirty": attr(tag, "dirty") == "1" or (shown != "" and shown != squash(guide)),
             "start": start,
             "end": end,
         }
@@ -144,13 +161,50 @@ def _apply_edits(xml: str, edits: list[tuple[int, int, str]]) -> str:
 
 
 # ---- 문서 ----------------------------------------------------------------
+def keep_order(current: list[str], prev: str) -> list[str]:
+    """이전 순서를 지키고 새 컬럼은 뒤에 (JS keepOrder 와 같음)"""
+    have = set(current)
+    kept = list(dict.fromkeys(c.strip() for c in re.split(r"[\t,\r\n]+", prev) if c.strip() in have))
+    return kept + [c for c in current if c not in kept]
+
+
+def not_hwpx_reason(data: bytes, err: Exception | None = None) -> str:
+    """ZIP 으로 못 여는 이유 (JS 엔진 notHwpxReason 과 같은 문구)"""
+    n = len(data)
+    head = " ".join(f"{b:02x}" for b in data[:4])
+    if n == 0:
+        return "HWPX 파일이 아닙니다: 내용이 비어 있습니다 (0바이트)"
+    if head == "d0 cf 11 e0":
+        return "HWPX 파일이 아닙니다: HWP(바이너리) 파일입니다. 한글에서 HWPX 로 저장해 쓰세요"
+    if head.startswith("50 4b"):
+        return f"HWPX 파일이 손상됐거나 덜 저장됐습니다 ({n}바이트{', ' + str(err) if err else ''}). 파일 쓰기가 끝난 뒤(닫은 뒤) 여세요"
+    return f"HWPX(ZIP) 형식이 아닙니다 ({n}바이트, 앞부분 {head}). 문서보안(DRM) 암호화나 base64 오류일 수 있습니다"
+
+
+def match_column_case(values: dict, columns: list[str]) -> dict:
+    """값의 키를 문서 컬럼 이름에 맞춘다. 똑같은 이름이 없으면 대소문자를 무시하고 찾는다
+    (PB DataWindow 컬럼명은 소문자, 데모는 대문자로 보내는 등 대소문자가 어긋나기 쉽다).
+    대소문자만 다른 컬럼이 문서에 여럿이면 고르지 않는다."""
+    exact = set(columns)
+    by_upper: dict[str, Optional[str]] = {}
+    for c in columns:
+        k = c.upper()
+        by_upper[k] = None if k in by_upper else c
+    out: dict = {}
+    for k, v in (values or {}).items():
+        col = k if k in exact else (by_upper.get(str(k).upper()) or k)
+        if col not in out or col == k:
+            out[col] = v
+    return out
+
+
 class HwpxDocument:
     def __init__(self, data: bytes):
         try:
             zf = zipfile.ZipFile(io.BytesIO(bytes(data)))
             self.entries: dict[str, bytes] = {i.filename: zf.read(i) for i in zf.infolist()}
-        except (zipfile.BadZipFile, ValueError) as e:
-            raise ValueError(f"HWPX 파일이 아닙니다 ({e})") from e
+        except (zipfile.BadZipFile, ValueError, EOFError, OSError) as e:
+            raise ValueError(not_hwpx_reason(bytes(data), e)) from e
         if "mimetype" not in self.entries:
             raise ValueError("HWPX 파일이 아닙니다 (mimetype 없음)")
         self.sections = sorted(n for n in self.entries if SECTION_RE.match(n))
@@ -172,6 +226,52 @@ class HwpxDocument:
                 else:
                     zf.writestr(name, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=6)
         return buf.getvalue()
+
+    def replace_text(self, mapping: dict) -> "HwpxDocument":
+        """XML 원문 일괄 치환. 모든 .xml/.hpf 엔트리에서 글자를 바꾼다.
+        예: doc.replace_text({"ptinfo": "ptif"}).to_bytes()
+        키는 긴 것부터 한 번에 바꾸고(연쇄 치환 없음), `wstring:길이:값` 안에서 바뀌면 길이도 고친다.
+        값은 XML 원문에 그대로 들어간다. 바꾼 개수는 self.replaced 에 남는다."""
+        keys = sorted((k for k in mapping if k != ""), key=len, reverse=True)
+        self.replaced = 0
+        if not keys:
+            return self
+        pat = re.compile("|".join(re.escape(k) for k in keys))
+
+        def sub(t: str) -> str:
+            def one(m):
+                self.replaced += 1
+                return str(mapping[m.group(0)])
+            return pat.sub(one, t)
+
+        def u16(t: str) -> int:  # 길이 표기는 UTF-16 글자 수 (JS 엔진과 같음)
+            return len(t.encode("utf-16-le", "surrogatepass")) // 2
+
+        def take(t: str, start: int, n: int) -> int:  # start 부터 UTF-16 n 단위 끝 위치
+            i = start
+            while n > 0 and i < len(t):
+                n -= 2 if ord(t[i]) > 0xFFFF else 1
+                i += 1
+            return i
+
+        for name in list(self.entries):
+            if not re.search(r"\.(xml|hpf)$", name, re.I):
+                continue
+            xml = self.xml(name)
+            if not any(k in xml for k in keys):
+                continue
+            out, i = [], 0
+            ws = re.compile(r"wstring:(\d+):")
+            pos = 0
+            while (m := ws.search(xml, pos)):
+                vs = m.end()
+                ve = take(xml, vs, int(m.group(1)))
+                val = sub(xml[vs:ve])
+                out.append(sub(xml[i:m.start()]) + f"wstring:{u16(val)}:" + val)
+                i = pos = ve
+            out.append(sub(xml[i:]))
+            self._set_xml(name, "".join(out))
+        return self
 
     @property
     def db_table(self) -> str | None:
@@ -206,7 +306,10 @@ class HwpxDocument:
         return out
 
     def columns(self, order: str = "document") -> list[str]:
-        """DB 컬럼 이름 목록. order="created" 면 넣은 순서: 누름틀(id 순) 다음 양식 개체(tabOrder 순)"""
+        """DB 컬럼 이름 목록. order="created" 면 넣은 순서: 누름틀(id 순) 다음 양식 개체(tabOrder 순).
+        order="keep:이전목록"(탭·쉼표) 이면 이전 순서를 지키고 새 컬럼만 뒤에 붙인다 (없어진 컬럼은 빠짐)."""
+        if str(order).startswith("keep:"):
+            return keep_order(self.columns("created"), str(order)[5:])
         if order != "created":
             return list(self.extract()["values"].keys())
         items = sorted(enumerate(self.schema()), key=lambda p: (p[1]["type"] != "clickhere", p[1]["order"], p[0]))
@@ -322,13 +425,14 @@ class HwpxDocument:
             xml = self.xml(s)
             edits: list[tuple[int, int, str]] = []
             for f in iter_fields(xml):
-                if f["dirty"]:
-                    continue
+                # 속성의 안내문은 값이 있든 없든 지운다 (입력했다 지운 칸도 에디터가 안내문을 그린다)
                 block_end = xml.find("</hp:fieldBegin>", f["tag_start"])
                 block = xml[f["tag_start"]:block_end]
                 blanked = DIRECTION_RE.sub(lambda m: m.group(1) + " " * int(m.group(2)) + m.group(4), block, count=1)
                 if blanked != block:
                     edits.append((f["tag_start"], block_end, blanked))
+                if f["dirty"]:
+                    continue
                 edits.append((f["start"], f["end"], TEXT_RE.sub("<hp:t/>", xml[f["start"]:f["end"]])))
             self._set_xml(s, _apply_edits(xml, edits))
         return self
@@ -369,6 +473,7 @@ class HwpxDocument:
 
     def fill(self, values: dict[str, Any], combo_sep: str = ":", group_sep: str = GROUP_SEP) -> dict:
         """DB 컬럼 기준 대입. 반환: {applied, unknown, rejected} (모두 컬럼명 목록)"""
+        values = match_column_case(values, self.columns())
         items = self.schema()
         raw: dict[str, Any] = {}
         known: set[str] = set()
@@ -422,3 +527,8 @@ class HwpxDocument:
             "unknown": sorted(k for k in keys if k not in known),
             "rejected": sorted(k for k in keys if k in known and k not in applied_cols),
         }
+
+
+def replace_text(data: bytes, mapping: dict) -> bytes:
+    """함수 한 번으로: replace_text(data, {"ptinfo": "ptif"}) → 새 HWPX 바이트"""
+    return HwpxDocument(data).replace_text(mapping).to_bytes()
