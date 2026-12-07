@@ -20,6 +20,11 @@
 //    빈 누름틀(안내문)에 첫 글자를 치면 studio 는 활성 누름틀을 풀고 다음 화면 갱신(rAF)에서 다시 잡는다.
 //    그 사이에 둘째 키가 오면(빠르게 치거나 클릭 직후) 누름틀 끝 경계의 글자가 누름틀 바깥에 들어가고,
 //    커서도 바깥이라 양식 모드에서 지울 수 없게 된다. 입력 직전에 커서가 누름틀 안이면 활성 누름틀을 다시 잡는다.
+//
+// 4) 누름틀 빨간 「 」 표시 위치
+//    studio 는 「 와 」 를 둘 다 글자 칸의 왼쪽 끝을 경계에 맞춰 그린다. 「 는 획이 글자 칸의 오른쪽 절반에 있어
+//    시작 경계보다 오른쪽(누름틀 내용 위)에 찍히고, 공백 한 칸처럼 좁은 누름틀에서는 」 위에 겹쳐 꼬여 보인다.
+//    「 를 자기 폭만큼 왼쪽으로 옮겨 시작 경계 왼쪽에 붙인다. 」 는 그대로(끝 경계 오른쪽).
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -69,9 +74,12 @@ const FIELD_INPUT =
 const FIELD_KEEP =
   'if(t.inField&&t.fieldType===`clickhere`&&!t.isGuide&&!this.isAtExitedFieldStart(e,t)&&!this.isAtExitedFieldEnd(e,t))this.wasm.setActiveField(e);/*hwpxpb-keep-field*/';
 
+const FIELD_MARK = /this\.startEl\.style\.cssText=(\w+),this\.startEl\.textContent=`「`/;
+
 let patched = 0;
 let hosted = 0;
 let fieldFixed = 0;
+let markFixed = 0;
 for (const f of fs.readdirSync(dir).filter((n) => /^index-.*\.js$/.test(n))) {
   const p = path.join(dir, f);
   let s = fs.readFileSync(p, 'utf8');
@@ -107,6 +115,16 @@ for (const f of fs.readdirSync(dir).filter((n) => /^index-.*\.js$/.test(n))) {
     changed = true;
     console.log(`누름틀 빠른 입력 보정: ${f}`);
   }
+  if (s.includes('/*hwpxpb-field-mark*/')) markFixed++;
+  else if (FIELD_MARK.test(s)) {
+    s = s.replace(
+      FIELD_MARK,
+      (_, css) => `this.startEl.style.cssText=${css}+\`transform:translateX(-100%);\`/*hwpxpb-field-mark*/,this.startEl.textContent=\`「\``,
+    );
+    markFixed++;
+    changed = true;
+    console.log(`누름틀 「 표시 위치: ${f}`);
+  }
   if (changed) fs.writeFileSync(p, s);
 }
 if (!patched) {
@@ -119,5 +137,9 @@ if (!hosted) {
 }
 if (!fieldFixed) {
   console.error('rhwp-studio 의 누름틀 입력 위치 함수를 찾지 못했습니다 (rhwp 버전이 바뀌었으면 이 스크립트를 고치세요)');
+  process.exit(1);
+}
+if (!markFixed) {
+  console.error('rhwp-studio 의 누름틀 「 」 표시를 찾지 못했습니다 (rhwp 버전이 바뀌었으면 이 스크립트를 고치세요)');
   process.exit(1);
 }
