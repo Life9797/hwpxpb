@@ -2,7 +2,8 @@ name: ocx
 # PB 12.1 용 OCX 두 가지를 Windows 에서 빌드하고, 바로 쓸 수 있는 zip 을 만든다.
 #   HwpxEditor-native.zip   C++ 판. .NET 불필요 (Windows 7 SP1 + .NET 4.0 PC 도 됨)
 #   HwpxEditorOcx.zip       .NET Framework 4.8 판
-# ocx-v* 태그를 올리거나, 수동 실행 때 release 에 태그 이름을 주면 두 zip 을 GitHub Release 에 첨부한다.
+#   HwpxEditor-setup.exe    설치 프로그램 (파일 없음). /URL 에서 판에 맞는 zip 을 받아 풀고 등록한다 (pb/installer)
+# ocx-v* 태그를 올리거나, 수동 실행 때 release 에 태그 이름을 주면 zip 과 설치 프로그램을 GitHub Release 에 첨부한다.
 on:
   pull_request:
     paths: ["pb/**", ".github/workflows/ocx.yml"]
@@ -144,8 +145,66 @@ jobs:
           name: HwpxEditorOcx
           path: out/HwpxEditorOcx.zip
 
-  release:
+  installer:
     needs: [native, dotnet]
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: 설치 프로그램 빌드 (Inno Setup 6)
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          Write-Output "::notice::Inno Setup $((Get-Item $iscc).VersionInfo.ProductVersion)"
+          $ver = "${{ inputs.release || github.ref_name }}" -replace '^ocx-v', ''
+          if ($ver -notmatch '^\d+(\.\d+){0,3}$') { $ver = "0.0.0" }
+          & $iscc /Qp "/DAppVer=$ver" pb/installer/hwpxpb.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC exit $LASTEXITCODE" }
+          Get-ChildItem out | Format-Table Name, Length
+      - name: 설치 확인 (http·ftp 에서 받아 설치 → 등록 확인 → 제거)
+        timeout-minutes: 20
+        shell: pwsh
+        run: |
+          python -m pip install -q pyftpdlib
+          Start-Process python -ArgumentList '-m', 'http.server', '8765', '--directory', 'out' -WindowStyle Hidden
+          Start-Process python -ArgumentList '-m', 'pyftpdlib', '-p', '2121', '-d', 'out' -WindowStyle Hidden
+          Start-Sleep 5
+          $progid = "Registry::HKEY_CLASSES_ROOT\Hwpxpb.Editor\CLSID"
+          function Setup([string[]]$extra, [string]$log) {
+            $p = Start-Process out\HwpxEditor-setup.exe -ArgumentList (@('/VERYSILENT', '/SUPPRESSMSGBOXES', "/LOG=$log") + $extra) -Wait -PassThru
+            Write-Host "--- $log (exit $($p.ExitCode))"
+            Get-Content $log -Encoding UTF8 | Select-String '판 |받음|regsvr32|RegAsm|오류|실패|Error' | ForEach-Object { Write-Host $_.Line }
+            return $p.ExitCode
+          }
+          function Case([string]$name, [string[]]$extra, [string]$dir, [string]$file) {
+            $code = Setup ($extra + "/DIR=`"$dir`"") "$env:RUNNER_TEMP\$name.log"
+            if ($code -ne 0) { throw "$name 설치 실패 exit $code" }
+            if (!(Test-Path "$dir\$file")) { throw "$name $file 없음" }
+            if (!(Test-Path $progid)) { throw "$name ProgID 미등록" }
+            Write-Output "::notice::$name 설치·등록 확인 ($dir)"
+            $u = Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait -PassThru
+            for ($i = 0; $i -lt 60 -and (Test-Path "$dir\$file"); $i++) { Start-Sleep 1 }
+            if (Test-Path "$dir\$file") { throw "$name 제거 후에도 $file 남음" }
+            if (Test-Path $progid) { throw "$name 제거 후에도 ProgID 남음" }
+            Write-Output "::notice::$name 제거 확인"
+          }
+          Case 'http-native' @('/URL=http://127.0.0.1:8765/') 'C:\hwpx-t1' 'HwpxEditor.ocx'
+          Case 'ftp-win7' @('/URL=ftp://127.0.0.1:2121/', '/EDITION=win7') 'C:\hwpx t2' 'webview2\msedgewebview2.exe'
+          Case 'http-zip-dotnet' @('/URL=http://127.0.0.1:8765/HwpxEditorOcx.zip', '/EDITION=dotnet') 'C:\hwpx-t3' 'HwpxEditorOcx.dll'
+          $code = Setup @('/URL=http://127.0.0.1:8765/nope/', '/DIR=C:\hwpx-t4') "$env:RUNNER_TEMP\bad.log"
+          if ($code -eq 0) { throw "없는 주소인데 성공으로 끝남" }
+          Write-Output "::notice::없는 주소는 실패 처리 (exit $code)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HwpxEditor-setup
+          path: out/HwpxEditor-setup.exe
+
+  release:
+    needs: [native, dotnet, installer]
     if: startsWith(github.ref, 'refs/tags/ocx-v') || inputs.release != ''
     runs-on: ubuntu-latest
     steps:
@@ -160,6 +219,8 @@ jobs:
           TAG: ${{ inputs.release || github.ref_name }}
         run: |
           cat > notes.md <<'NOTES'
+          - **HwpxEditor-setup.exe**: 설치 프로그램. 파일은 들어 있지 않고, 지정한 곳(ftp/http)에서 아래 zip 을 받아 풀고 등록합니다.
+            `HwpxEditor-setup.exe /URL="ftp://서버/hwpx/"` (설치 폴더 `/DIR=`, 기본 C:\hwpxpb). 판은 Windows 버전에 따라 자동(10 이상 C++, 7·8 C++ Win7), .NET 판은 `/EDITION=dotnet`. 사용법은 `/?`.
           - **HwpxEditor-native-win7.zip**: C++ 판 + WebView2 109 런타임(webview2 폴더) 포함. Windows 7 은 이것을 쓰세요. 런타임 설치가 필요 없습니다.
           - **HwpxEditor-native.zip**: C++ 판. .NET 이 필요 없습니다 (Windows 7 SP1, .NET 4.0 PC 포함). 압축을 풀고 관리자 권한으로 register.bat.
           - **HwpxEditorOcx.zip**: .NET Framework 4.8 판.
@@ -167,4 +228,4 @@ jobs:
           두 판은 ProgID(Hwpxpb.Editor)·메서드·이벤트가 같아 PB 코드는 그대로 씁니다. 한 PC 에는 하나만 등록하세요.
           설치 안내는 각 zip 의 README.txt 에 있습니다.
           NOTES
-          gh release create "$TAG" out/*.zip --repo "${{ github.repository }}" --target "${{ github.sha }}" --prerelease --title "OCX $TAG" --notes-file notes.md
+          gh release create "$TAG" out/*.zip out/*.exe --repo "${{ github.repository }}" --target "${{ github.sha }}" --prerelease --title "OCX $TAG" --notes-file notes.md

@@ -1,104 +1,365 @@
-﻿; HwpxEditor 설치 프로그램 (Inno Setup 6). .github/workflows/ocx.yml 이 판마다 한 번씩 컴파일한다.
-;   ISCC /DKind=native|dotnet /DSrc=<zip 에 넣는 폴더> /DOutName=<exe 이름> /DEdition=<판 이름> /DAppVer=<버전> hwpxpb.iss
-; 설치 폴더는 묻지 않는다. 순서: /DIR= 명령줄 > 이전 설치 폴더 > exe 옆 setup.ini 의 Dir= > C:\hwpxpb
-; 파일을 풀고 OCX 를 등록한다 (C++ 판 regsvr32, .NET 판 regasm). 제거하면 등록을 풀고 지운다.
+﻿; HwpxEditor 설치 프로그램 (Inno Setup 6). 파일은 들어 있지 않고, /URL 에서 zip 을 받아 설치 폴더에 풀고 OCX 를 등록한다.
+;   HwpxEditor-setup.exe /URL="ftp://서버/hwpx/" [/DIR="C:\hwpxpb"] [/EDITION=dotnet]
+; 판: Windows 10 이상 HwpxEditor-native.zip, Windows 7·8 HwpxEditor-native-win7.zip (WebView2 109 포함).
+;     .NET 판(HwpxEditorOcx.zip)은 명령줄 /EDITION=dotnet 으로만 설치한다.
+; /URL 이 .zip 으로 끝나면 그 파일을, 아니면 그 폴더의 판별 zip 을 받는다 (ftp, http, https).
+; 제거하면 등록을 풀고, 설치할 때 푼 파일·폴더만 지운다 (/DIR 로 준 폴더의 다른 파일은 남긴다).
 
-#ifndef Kind
-  #define Kind "native"
-#endif
 #ifndef AppVer
   #define AppVer "0.0.0"
 #endif
-#ifndef Edition
-  #define Edition "C++"
-#endif
 
 [Setup]
-#if Kind == "dotnet"
-AppId={{1481369E-0950-45BC-9152-D824F98C5ABC}
-#else
 AppId={{8C801335-6A25-493A-9356-ACF9C82B257F}
-#endif
-AppName=HwpxEditor ({#Edition})
+AppName=HwpxEditor
 AppVersion={#AppVer}
 AppPublisher=hwpxpb
-DefaultDirName={code:DefaultDir}
+DefaultDirName=C:\hwpxpb
 DisableDirPage=yes
 DisableProgramGroupPage=yes
 DisableReadyPage=yes
-CreateAppDir=yes
+DisableWelcomePage=yes
 PrivilegesRequired=admin
 MinVersion=6.1sp1
 OutputDir=..\..\out
-OutputBaseFilename={#OutName}
+OutputBaseFilename=HwpxEditor-setup
 Compression=lzma2
 SolidCompression=yes
-UninstallDisplayName=HwpxEditor ({#Edition})
+UninstallDisplayName=HwpxEditor
 SetupLogging=yes
 CloseApplications=no
 
 [Languages]
+#if FileExists(AddBackslash(CompilerPath) + "Languages\Korean.isl")
 Name: "ko"; MessagesFile: "compiler:Languages\Korean.isl"
-
-[Messages]
-HelpTextNote=%n[HwpxEditor 설치 폴더]%n  기본 폴더: C:\hwpxpb (설치 중에는 폴더를 묻지 않습니다)%n  폴더 지정: /DIR="D:\Apps\hwpxpb"%n  창 없이 설치: /VERYSILENT /SUPPRESSMSGBOXES /DIR="D:\Apps\hwpxpb"%n  설정 파일: 이 exe 옆에 setup.ini 를 두고%n      [Setup]%n      Dir=D:\Apps\hwpxpb%n  다시 설치하면 이전에 설치한 폴더를 그대로 씁니다 (/DIR 를 주면 그 폴더).%n  설치 기록 남기기: /LOG="C:\hwpxpb-setup.log"%n  C++ 판과 .NET 판은 한 PC 에 하나만 설치하세요.
-
-[Files]
-#if Kind == "dotnet"
-Source: "{#Src}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion restartreplace uninsrestartdelete
 #else
-Source: "{#Src}\HwpxEditor.ocx"; DestDir: "{app}"; Flags: ignoreversion regserver 32bit restartreplace uninsrestartdelete
-Source: "{#Src}\*"; Excludes: "HwpxEditor.ocx"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
+Name: "en"; MessagesFile: "compiler:Default.isl"
 #endif
 
-[Code]
-function DefaultDir(Param: String): String;
-var
-  Ini: String;
-begin
-  Result := 'C:\hwpxpb';
-  Ini := ExpandConstant('{src}\setup.ini');
-  if FileExists(Ini) then
-    Result := GetIniString('Setup', 'Dir', Result, Ini);
-end;
+[Messages]
+HelpTextNote=%n[HwpxEditor 설치]%n받을 곳(필수):%n  /URL="ftp://서버/hwpx/"   폴더면 판에 맞는 zip 을 받습니다%n  /URL="http://서버/hwpx/HwpxEditor-native.zip"   zip 을 직접 지정%n설치 폴더: /DIR="D:\Apps\hwpxpb"   (기본 C:\hwpxpb, 다시 설치하면 이전 폴더)%n판: Windows 10 이상 C++ 판, Windows 7·8 C++ Win7 판(WebView2 109 포함)이 자동으로 골라집니다.%n  /EDITION=dotnet   .NET Framework 4.8 판 (명령줄로만)%n  /EDITION=native 또는 win7   C++ 판을 직접 고름%n창 없이: /VERYSILENT /SUPPRESSMSGBOXES   기록: /LOG="C:\hwpxpb-setup.log"%nPB 등 HwpxEditor 를 쓰는 프로그램을 닫고 설치하세요.
 
-#if Kind == "dotnet"
-function InitializeSetup(): Boolean;
+[Code]
+const
+  INTERNET_OPEN_TYPE_PRECONFIG = 0;
+  INTERNET_FLAG_RELOAD = $80000000;
+  INTERNET_FLAG_NO_CACHE_WRITE = $04000000;
+  INTERNET_FLAG_PASSIVE = $08000000;
+  HTTP_QUERY_CONTENT_LENGTH = 5;
+  HTTP_QUERY_STATUS_CODE = 19;
+  HTTP_QUERY_FLAG_NUMBER = $20000000;
+  STATE_FILE = 'hwpxpb-setup.txt';
+
+function InternetOpen(Agent: String; AccessType: DWORD; Proxy: String; ProxyBypass: String; Flags: DWORD): THandle;
+  external 'InternetOpenW@wininet.dll stdcall';
+function InternetOpenUrl(Session: THandle; Url: String; Headers: String; HeadersLength: DWORD; Flags: DWORD; Context: DWORD): THandle;
+  external 'InternetOpenUrlW@wininet.dll stdcall';
+function InternetReadFile(Handle: THandle; Buffer: AnsiString; ToRead: DWORD; var Read: DWORD): BOOL;
+  external 'InternetReadFile@wininet.dll stdcall';
+function HttpQueryInfo(Request: THandle; InfoLevel: DWORD; var Buffer: DWORD; var BufferLength: DWORD; var Index: DWORD): BOOL;
+  external 'HttpQueryInfoW@wininet.dll stdcall';
+function FtpGetFileSize(Handle: THandle; var SizeHigh: DWORD): DWORD;
+  external 'FtpGetFileSize@wininet.dll stdcall';
+function InternetCloseHandle(Handle: THandle): BOOL;
+  external 'InternetCloseHandle@wininet.dll stdcall';
+
 var
-  Rel: Cardinal;
+  Page: TOutputProgressWizardPage;
+
+function Edition(): String;
+var
+  V: TWindowsVersion;
 begin
-  Result := True;
-  if not RegQueryDWordValue(HKLM, 'SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full', 'Release', Rel) then
-    Rel := 0;
-  if Rel < 528040 then
+  Result := Lowercase(ExpandConstant('{param:EDITION|}'));
+  if Result = '' then
   begin
-    SuppressibleMsgBox('.NET Framework 4.8 이 설치되어 있지 않습니다.' + #13#10 +
-      '.NET Framework 4.8 런타임을 설치하고 PC 를 다시 시작한 뒤 설치하세요.' + #13#10 +
-      '또는 .NET 이 필요 없는 C++ 판(HwpxEditor-native-setup.exe)을 쓰세요.', mbCriticalError, MB_OK, IDOK);
-    Result := False;
+    GetWindowsVersionEx(V);
+    if V.Major >= 10 then Result := 'native' else Result := 'win7';
   end;
 end;
 
-function RegAsm(Args: String): Integer;
+function ZipName(Ed: String): String;
 begin
-  // PB 12.1 은 32비트라 32비트 regasm 을 쓴다
-  if not Exec(ExpandConstant('{win}\Microsoft.NET\Framework\v4.0.30319\regasm.exe'), Args, '',
-              SW_HIDE, ewWaitUntilTerminated, Result) then
-    Result := -1;
-  Log(Format('regasm %s -> %d', [Args, Result]));
+  if Ed = 'dotnet' then Result := 'HwpxEditorOcx.zip'
+  else if Ed = 'win7' then Result := 'HwpxEditor-native-win7.zip'
+  else Result := 'HwpxEditor-native.zip';
 end;
 
-procedure CurStepChanged(CurStep: TSetupStep);
+function OcxFile(Ed: String): String;
 begin
-  if CurStep = ssPostInstall then
-    if (RegAsm('/codebase /tlb "' + ExpandConstant('{app}\HwpxEditorOcx.dll') + '"') <> 0)
-       or not RegKeyExists(HKCR, 'Hwpxpb.Editor\CLSID') then
-      SuppressibleMsgBox('OCX 등록에 실패했습니다. /LOG 로 설치 기록을 남겨 확인하세요.', mbError, MB_OK, IDOK);
+  if Ed = 'dotnet' then Result := 'HwpxEditorOcx.dll' else Result := 'HwpxEditor.ocx';
+end;
+
+function MB(N: Int64): String;
+begin
+  Result := IntToStr(N div 1048576) + '.' + IntToStr((N mod 1048576) * 10 div 1048576) + ' MB';
+end;
+
+procedure Status(Msg: String);
+begin
+  Log(Msg);
+  if Page <> nil then Page.SetText(Msg, '');
+end;
+
+// URL 의 파일을 Dest 로 받는다. 오류면 설명을 돌려준다
+function Download(Url, Dest: String): String;
+var
+  Net, H: THandle;
+  Buf: AnsiString;
+  Got, Len, Idx, Code, Hi: DWORD;
+  Total, Done: Int64;
+  F: TFileStream;
+begin
+  Result := '';
+  Net := InternetOpen('HwpxEditor-setup', INTERNET_OPEN_TYPE_PRECONFIG, '', '', 0);
+  if Net = 0 then begin Result := '인터넷 기능을 열 수 없습니다 (' + IntToStr(DLLGetLastError) + ')'; exit; end;
+  try
+    H := InternetOpenUrl(Net, Url, '', 0, INTERNET_FLAG_RELOAD or INTERNET_FLAG_NO_CACHE_WRITE or INTERNET_FLAG_PASSIVE, 0);
+    if H = 0 then begin Result := '접속하지 못했습니다 (오류 ' + IntToStr(DLLGetLastError) + '): ' + Url; exit; end;
+    try
+      Total := -1;
+      Len := 4; Idx := 0;
+      if HttpQueryInfo(H, HTTP_QUERY_STATUS_CODE or HTTP_QUERY_FLAG_NUMBER, Code, Len, Idx) then
+      begin
+        if Code <> 200 then begin Result := '서버 응답 ' + IntToStr(Code) + ': ' + Url; exit; end;
+        Len := 4; Idx := 0;
+        if HttpQueryInfo(H, HTTP_QUERY_CONTENT_LENGTH or HTTP_QUERY_FLAG_NUMBER, Code, Len, Idx) then Total := Code;
+      end else
+      begin
+        Hi := 0;
+        Code := FtpGetFileSize(H, Hi);
+        if Code <> $FFFFFFFF then Total := Code;
+      end;
+      if Page <> nil then
+        if Total > 0 then Page.ProgressBar.Style := npbstNormal else Page.ProgressBar.Style := npbstMarquee;
+      F := TFileStream.Create(Dest, fmCreate);
+      try
+        Done := 0;
+        SetLength(Buf, 65536);
+        repeat
+          if not InternetReadFile(H, Buf, 65536, Got) then
+          begin
+            Result := '받는 중 끊겼습니다 (오류 ' + IntToStr(DLLGetLastError) + ')';
+            exit;
+          end;
+          if Got > 0 then
+          begin
+            F.WriteBuffer(Buf, Got);
+            Done := Done + Got;
+            if Page <> nil then
+            begin
+              if Total > 0 then
+              begin
+                Page.SetText('받는 중: ' + Url, MB(Done) + ' / ' + MB(Total));
+                Page.SetProgress(Done div 1024, Total div 1024);
+              end else
+                Page.SetText('받는 중: ' + Url, MB(Done));
+            end;
+          end;
+        until Got = 0;
+      finally
+        F.Free;
+      end;
+      Log(Format('받음 %s (%s)', [Url, MB(Done)]));
+      if (Total > 0) and (Done <> Total) then Result := '파일을 다 받지 못했습니다 (' + MB(Done) + ' / ' + MB(Total) + ')'
+      else if Done = 0 then Result := '받은 파일이 비어 있습니다: ' + Url;
+    finally
+      InternetCloseHandle(H);
+    end;
+  finally
+    InternetCloseHandle(Net);
+  end;
+end;
+
+// 실제 파일 이름. Name 은 탐색기 설정에 따라 확장자를 숨긴 표시 이름이라 Path 끝을 쓴다
+function ItemName(It: Variant): String;
+begin
+  Result := ExtractFileName(It.Path);
+end;
+
+// zip 안의 파일이 Dir 에 모두 있는지 (하위 폴더 포함)
+function AllPresent(Folder: Variant; Dir: String): Boolean;
+var
+  I: Integer;
+  It: Variant;
+begin
+  Result := True;
+  for I := 0 to Folder.Items.Count - 1 do
+  begin
+    It := Folder.Items.Item(I);
+    if It.IsFolder then
+      Result := AllPresent(It.GetFolder, Dir + '\' + ItemName(It))
+    else
+      Result := FileExists(Dir + '\' + ItemName(It));
+    if not Result then exit;
+  end;
+end;
+
+// Windows 기본 zip 기능으로 푼다 (Windows 7 에도 있음). 같은 이름의 이전 파일·폴더는 먼저 지운다
+function Unzip(Zip, Dir: String; var Names: TArrayOfString): String;
+var
+  Shell, Src, It: Variant;
+  I, Waited: Integer;
+  P: String;
+begin
+  Result := '';
+  ForceDirectories(Dir);
+  Shell := CreateOleObject('Shell.Application');
+  Src := Shell.NameSpace(Zip);
+  SetArrayLength(Names, Src.Items.Count);
+  for I := 0 to Src.Items.Count - 1 do
+  begin
+    It := Src.Items.Item(I);
+    Names[I] := ItemName(It);
+    P := Dir + '\' + Names[I];
+    if DirExists(P) then DelTree(P, True, True, True)
+    else if FileExists(P) then DeleteFile(P);
+    if DirExists(P) or FileExists(P) then
+    begin
+      Result := P + ' 을(를) 지울 수 없습니다. PB 등 HwpxEditor 를 쓰는 프로그램을 닫고 다시 설치하세요.';
+      exit;
+    end;
+  end;
+  // 4 진행 창 없음, 16 모두 예, 512 폴더 만들기 확인 없음, 1024 오류 창 없음
+  Shell.NameSpace(Dir).CopyHere(Src.Items, 4 or 16 or 512 or 1024);
+  Waited := 0;
+  while not AllPresent(Src, Dir) do
+  begin
+    if Waited > 600000 then begin Result := '압축을 다 풀지 못했습니다: ' + Dir; exit; end;
+    Sleep(250);
+    Waited := Waited + 250;
+  end;
+  Sleep(1000);
+end;
+
+function RunExe(Exe, Args: String): Integer;
+begin
+  if not Exec(Exe, Args, '', SW_HIDE, ewWaitUntilTerminated, Result) then Result := -1;
+  Log(Format('%s %s -> %d', [Exe, Args, Result]));
+end;
+
+function RegisterOcx(Ed, Dir: String; Unreg: Boolean): Integer;
+var
+  F: String;
+begin
+  F := '"' + Dir + '\' + OcxFile(Ed) + '"';
+  // PB 12.1 은 32비트라 32비트 regsvr32·regasm 을 쓴다
+  if Ed = 'dotnet' then
+  begin
+    if Unreg then Result := RunExe(ExpandConstant('{win}\Microsoft.NET\Framework\v4.0.30319\RegAsm.exe'), '/u /tlb ' + F)
+    else Result := RunExe(ExpandConstant('{win}\Microsoft.NET\Framework\v4.0.30319\RegAsm.exe'), '/codebase /tlb ' + F);
+  end else
+  begin
+    if Unreg then Result := RunExe(ExpandConstant('{syswow64}\regsvr32.exe'), '/s /u ' + F)
+    else Result := RunExe(ExpandConstant('{syswow64}\regsvr32.exe'), '/s ' + F);
+  end;
+end;
+
+// 이전 설치 기록: 첫 줄 = 판, 나머지 = 푼 파일·폴더 이름
+procedure UnregisterPrevious(Dir: String);
+var
+  L: TArrayOfString;
+begin
+  if LoadStringsFromFile(Dir + '\' + STATE_FILE, L) and (GetArrayLength(L) > 0) then
+    if FileExists(Dir + '\' + OcxFile(L[0])) then RegisterOcx(L[0], Dir, True);
+end;
+
+function InitializeSetup(): Boolean;
+var
+  Rel: Cardinal;
+  Ed: String;
+begin
+  Result := True;
+  Ed := Edition();
+  if (Ed <> 'native') and (Ed <> 'win7') and (Ed <> 'dotnet') then
+  begin
+    SuppressibleMsgBox('/EDITION 은 native, win7, dotnet 중 하나입니다: ' + Ed, mbCriticalError, MB_OK, IDOK);
+    Result := False;
+    exit;
+  end;
+  if ExpandConstant('{param:URL|}') = '' then
+  begin
+    SuppressibleMsgBox('받을 곳을 /URL 로 지정하세요.' + #13#10 +
+      '예: HwpxEditor-setup.exe /URL="ftp://서버/hwpx/"' + #13#10 + '자세한 사용법: HwpxEditor-setup.exe /?',
+      mbCriticalError, MB_OK, IDOK);
+    Result := False;
+    exit;
+  end;
+  if Ed = 'dotnet' then
+  begin
+    if not RegQueryDWordValue(HKLM, 'SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full', 'Release', Rel) then Rel := 0;
+    if Rel < 528040 then
+    begin
+      SuppressibleMsgBox('.NET Framework 4.8 이 설치되어 있지 않습니다. 설치하고 PC 를 다시 시작한 뒤 설치하세요.' + #13#10 +
+        '또는 /EDITION 없이 실행해 C++ 판을 설치하세요.', mbCriticalError, MB_OK, IDOK);
+      Result := False;
+    end;
+  end;
+end;
+
+procedure InitializeWizard();
+begin
+  Page := CreateOutputProgressPage('HwpxEditor 설치', '받아서 풀고 등록합니다.');
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Ed, Url, Dir, Zip: String;
+  Names, State: TArrayOfString;
+  I: Integer;
+begin
+  Ed := Edition();
+  Url := ExpandConstant('{param:URL|}');
+  if CompareText(Copy(Url, Length(Url) - 3, 4), '.zip') <> 0 then
+  begin
+    if Url[Length(Url)] <> '/' then Url := Url + '/';
+    Url := Url + ZipName(Ed);
+  end;
+  Dir := ExpandConstant('{app}');
+  Zip := ExpandConstant('{tmp}\') + ZipName(Ed);
+  Log('판 ' + Ed + ', 폴더 ' + Dir + ', 받을 곳 ' + Url);
+  if WizardSilent then Page := nil else Page.Show;
+  try
+    Result := Download(Url, Zip);
+    if Result <> '' then exit;
+    Status('기존 등록을 푸는 중...');
+    UnregisterPrevious(Dir);
+    Status('압축을 푸는 중: ' + Dir);
+    if Page <> nil then Page.ProgressBar.Style := npbstMarquee;
+    Result := Unzip(Zip, Dir, Names);
+    if Result <> '' then exit;
+    if not FileExists(Dir + '\' + OcxFile(Ed)) then
+    begin
+      Result := 'zip 에 ' + OcxFile(Ed) + ' 이(가) 없습니다. 받을 곳과 판을 확인하세요: ' + Url;
+      exit;
+    end;
+    SetArrayLength(State, GetArrayLength(Names) + 1);
+    State[0] := Ed;
+    for I := 0 to GetArrayLength(Names) - 1 do State[I + 1] := Names[I];
+    SaveStringsToFile(Dir + '\' + STATE_FILE, State, False);
+    Status('OCX 등록 중...');
+    if (RegisterOcx(Ed, Dir, False) <> 0) or not RegKeyExists(HKCR, 'Hwpxpb.Editor\CLSID') then
+      Result := OcxFile(Ed) + ' 등록에 실패했습니다. /LOG 로 설치 기록을 남겨 확인하세요.';
+  finally
+    if Page <> nil then Page.Hide;
+  end;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Dir, P: String;
+  L: TArrayOfString;
+  I: Integer;
 begin
-  if CurUninstallStep = usUninstall then
-    RegAsm('/u /tlb "' + ExpandConstant('{app}\HwpxEditorOcx.dll') + '"');
+  if CurUninstallStep <> usUninstall then exit;
+  Dir := ExpandConstant('{app}');
+  if not LoadStringsFromFile(Dir + '\' + STATE_FILE, L) then exit;
+  if GetArrayLength(L) > 0 then RegisterOcx(L[0], Dir, True);
+  for I := 1 to GetArrayLength(L) - 1 do
+  begin
+    if L[I] = '' then continue;
+    P := Dir + '\' + L[I];
+    if DirExists(P) then DelTree(P, True, True, True) else DeleteFile(P);
+  end;
+  DeleteFile(Dir + '\' + STATE_FILE);
 end;
-#endif
