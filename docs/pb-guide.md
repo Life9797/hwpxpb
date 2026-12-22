@@ -24,6 +24,31 @@ OCX 는 두 가지가 있습니다. ProgID(`Hwpxpb.Editor`)·메서드·이벤�
 **빌드 없이 쓰려면** [Releases](https://github.com/Life9797/hwpxpb/releases) 에서 `HwpxEditor-native.zip`(C++ 판) 또는 `HwpxEditorOcx.zip`(.NET 판)을 받아 풀고,
 **관리자 권한**으로 `register.bat` 을 실행합니다. 이 zip 은 GitHub Actions(`ocx` 작업)가 Windows 에서 빌드합니다.
 
+### 설치 프로그램 (HwpxEditor-setup.exe)
+Releases 의 `HwpxEditor-setup.exe` 는 파일이 들어 있지 않은 작은 설치 프로그램입니다. 위 zip 들을 사내 FTP·웹 서버 한 폴더에 올려 두고 실행하면,
+판에 맞는 zip 을 받아(진행률 표시) 설치 폴더에 풀고 OCX 를 등록합니다. 관리자 권한을 스스로 요청합니다.
+
+```
+HwpxEditor-setup.exe /URL="ftp://서버/hwpx/"
+HwpxEditor-setup.exe /URL="ftp://서버/hwpx/" /DIR="D:\Apps\hwpxpb"
+HwpxEditor-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /URL="http://서버/hwpx/" /LOG="C:\hwpxpb-setup.log"
+HwpxEditor-setup.exe /URL="ftp://서버/hwpx/" /EDITION=dotnet
+```
+
+| 옵션 | 뜻 |
+|---|---|
+| `/URL=` (필수) | 받을 곳. 폴더면 판에 맞는 zip 이름을 붙여 받고, `.zip` 으로 끝나면 그 파일을 받음. ftp(패시브)·http·https |
+| `/DIR=` | 설치 폴더. 기본 `C:\hwpxpb`, 다시 설치하면 이전 폴더. 설치 중에는 폴더를 묻지 않음 |
+| `/EDITION=` | 생략하면 Windows 10 이상 `HwpxEditor-native.zip`, Windows 7·8 `HwpxEditor-native-win7.zip`. `.NET` 판은 `dotnet` 으로만 (`HwpxEditorOcx.zip`) |
+| `/VERYSILENT /SUPPRESSMSGBOXES` | 창 없이 설치 (실패하면 종료 코드 0 이 아님) |
+| `/LOG=` | 설치 기록 파일 |
+| `/?` | 사용법 |
+
+- 계정이 필요한 FTP 는 `ftp://아이디:비밀번호@서버/hwpx/` 로 쓰지만 명령줄에 비밀번호가 보이므로 익명 읽기 전용을 권합니다.
+- 다시 설치하면 이전 등록을 풀고, 같은 이름의 파일·폴더를 지운 뒤 새로 풉니다. PB 등 HwpxEditor 를 쓰는 프로그램은 닫고 설치하세요.
+- 제거는 Windows "앱 및 기능"의 HwpxEditor. 등록을 풀고 설치할 때 푼 파일·폴더만 지웁니다.
+- 코드 서명이 없어 처음 실행할 때 SmartScreen 경고가 뜰 수 있습니다 ("추가 정보 → 실행").
+
 직접 빌드할 때:
 1. 에디터 화면 `pb/dist` 는 저장소에 들어 있습니다. 에디터를 고쳤을 때만 `scripts/build-pb-web.sh` 로 다시 만듭니다 (Linux/WSL/macOS)
 2. C++ 판: Visual Studio 2022 (C++ 데스크톱 + ATL 구성 요소)
