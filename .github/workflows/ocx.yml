@@ -4,11 +4,9 @@ name: ocx
 #   HwpxEditorOcx.zip       .NET Framework 4.8 판
 #   HwpxEditor-setup.exe    설치 프로그램 (파일 없음). /URL 에서 판에 맞는 zip 을 받아 풀고 등록한다 (pb/installer)
 # ocx-v* 태그를 올리거나, 수동 실행 때 release 에 태그 이름을 주면 zip 과 설치 프로그램을 GitHub Release 에 첨부한다.
+# 자동 실행(PR·main push)은 하지 않는다. 릴리스할 때만 태그 또는 수동 실행으로 돈다
 on:
-  pull_request:
-    paths: ["pb/**", ".github/workflows/ocx.yml"]
   push:
-    branches: [main]
     tags: ["ocx-v*"]
   workflow_dispatch:
     inputs:
