@@ -37,7 +37,7 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 #endif
 
 [Messages]
-HelpTextNote=%n[HwpxEditor 설치]%n받을 곳(필수):%n  /URL="ftp://서버/hwpx/"   폴더면 판에 맞는 zip 을 받습니다%n  /URL="http://서버/hwpx/HwpxEditor-native.zip"   zip 을 직접 지정%n계정: /USER=아이디 /PASS=비밀번호   (없으면 익명 FTP. 주소에 ftp://아이디:비밀번호@서버/ 로 써도 됨)%n설치 폴더: /DIR="D:\Apps\hwpxpb"   (기본 C:\hwpxpb, 다시 설치하면 이전 폴더)%n판: Windows 10 이상 C++ 판, Windows 7·8 C++ Win7 판(WebView2 109 포함)이 자동으로 골라집니다.%n  /EDITION=dotnet   .NET Framework 4.8 판 (명령줄로만)%n  /EDITION=native 또는 win7   C++ 판을 직접 고름%n창 없이: /VERYSILENT /SUPPRESSMSGBOXES   기록: /LOG="C:\hwpxpb-setup.log"%nPB 등 HwpxEditor 를 쓰는 프로그램을 닫고 설치하세요.
+HelpTextNote=%n[HwpxEditor 설치]%n받을 곳(필수):%n  /URL="ftp://서버/hwpx/"   폴더면 판에 맞는 zip 을 받습니다%n  /URL="http://서버/hwpx/HwpxEditor-native.zip"   zip 을 직접 지정%n계정: /USER=아이디 /PASS=비밀번호   (없으면 익명 FTP. 주소에 ftp://아이디:비밀번호@서버/ 로 써도 됨)%n설치 폴더: /DIR="D:\Apps\hwpxpb"   (기본 C:\hwpxpb, 다시 설치하면 이전 폴더)%n판: Windows 10 이상 C++ 판, Windows 7·8 C++ Win7 판(WebView2 109 포함)이 자동으로 골라집니다.%n  /EDITION=dotnet   .NET Framework 4.8 판 (명령줄로만)%n  /EDITION=native 또는 win7   C++ 판을 직접 고름%n창 없이: /VERYSILENT /SUPPRESSMSGBOXES   (/PROGRESS 를 더하면 작은 진행 창만 보임)   기록: /LOG="C:\hwpxpb-setup.log"%nPB 등 HwpxEditor 를 쓰는 프로그램을 닫고 설치하세요.
 
 [Code]
 const
@@ -72,6 +72,10 @@ function InternetCloseHandle(Handle: THandle): BOOL;
 
 var
   Page: TOutputProgressWizardPage;
+  // /VERYSILENT /PROGRESS 일 때 띄우는 작은 진행 창
+  Form: TSetupForm;
+  FormText1, FormText2: TNewStaticText;
+  FormBar: TNewProgressBar;
 
 function Edition(): String;
 var
@@ -102,10 +106,76 @@ begin
   Result := IntToStr(N div 1048576) + '.' + IntToStr((N mod 1048576) * 10 div 1048576) + ' MB';
 end;
 
+function HasSwitch(Name: String): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+    if CompareText(ParamStr(I), Name) = 0 then Result := True;
+end;
+
+// 창 없는 설치(/SILENT, /VERYSILENT)에서도 /PROGRESS 면 버튼 없는 작은 진행 창을 띄운다
+procedure ShowProgressForm();
+begin
+  Form := CreateCustomForm(ScaleX(460), ScaleY(96), False, False);
+  Form.Caption := 'HwpxEditor 설치';
+  Form.BorderIcons := [];
+  Form.Position := poScreenCenter;
+  FormText1 := TNewStaticText.Create(Form);
+  FormText1.Parent := Form;
+  FormText1.Left := ScaleX(12); FormText1.Top := ScaleY(12);
+  FormText1.AutoSize := False; FormText1.Width := ScaleX(436); FormText1.Height := ScaleY(16);
+  FormText2 := TNewStaticText.Create(Form);
+  FormText2.Parent := Form;
+  FormText2.Left := ScaleX(12); FormText2.Top := ScaleY(32);
+  FormText2.AutoSize := False; FormText2.Width := ScaleX(436); FormText2.Height := ScaleY(16);
+  FormBar := TNewProgressBar.Create(Form);
+  FormBar.Parent := Form;
+  FormBar.Left := ScaleX(12); FormBar.Top := ScaleY(56);
+  FormBar.Width := ScaleX(436); FormBar.Height := ScaleY(20);
+  FormBar.Style := npbstMarquee;
+  Form.Show;
+  Form.Repaint;
+end;
+
+procedure UiText(Msg1, Msg2: String);
+begin
+  if Page <> nil then Page.SetText(Msg1, Msg2);
+  if Form <> nil then
+  begin
+    FormText1.Caption := Msg1;
+    FormText2.Caption := Msg2;
+    Form.Repaint;
+  end;
+end;
+
+procedure UiMarquee(On: Boolean);
+begin
+  if Page <> nil then
+    if On then Page.ProgressBar.Style := npbstMarquee else Page.ProgressBar.Style := npbstNormal;
+  if Form <> nil then
+  begin
+    if On then FormBar.Style := npbstMarquee else FormBar.Style := npbstNormal;
+    Form.Repaint;
+  end;
+end;
+
+procedure UiProgress(Position, Max: Integer);
+begin
+  if Page <> nil then Page.SetProgress(Position, Max);
+  if Form <> nil then
+  begin
+    FormBar.Max := Max;
+    FormBar.Position := Position;
+    Form.Repaint;
+  end;
+end;
+
 procedure Status(Msg: String);
 begin
   Log(Msg);
-  if Page <> nil then Page.SetText(Msg, '');
+  UiText(Msg, '');
 end;
 
 // %XX 를 글자로 (주소 안의 아이디·비밀번호)
@@ -217,8 +287,7 @@ begin
         Code := FtpGetFileSize(H, Hi);
         if Code <> $FFFFFFFF then Total := Code;
       end;
-      if Page <> nil then
-        if Total > 0 then Page.ProgressBar.Style := npbstNormal else Page.ProgressBar.Style := npbstMarquee;
+      UiMarquee(Total <= 0);
       F := TFileStream.Create(Dest, fmCreate);
       try
         Done := 0;
@@ -233,15 +302,12 @@ begin
           begin
             F.WriteBuffer(Buf, Got);
             Done := Done + Got;
-            if Page <> nil then
+            if Total > 0 then
             begin
-              if Total > 0 then
-              begin
-                Page.SetText('받는 중: ' + Url, MB(Done) + ' / ' + MB(Total));
-                Page.SetProgress(Done div 1024, Total div 1024);
-              end else
-                Page.SetText('받는 중: ' + Url, MB(Done));
-            end;
+              UiText('받는 중: ' + Url, MB(Done) + ' / ' + MB(Total));
+              UiProgress(Done div 1024, Total div 1024);
+            end else
+              UiText('받는 중: ' + Url, MB(Done));
           end;
         until Got = 0;
       finally
@@ -316,6 +382,7 @@ begin
     if Waited > 600000 then begin Result := '압축을 다 풀지 못했습니다: ' + Dir; exit; end;
     Sleep(250);
     Waited := Waited + 250;
+    UiText('압축을 푸는 중: ' + Dir, IntToStr(Waited div 1000) + '초');
   end;
   Sleep(1000);
 end;
@@ -406,14 +473,16 @@ begin
   Dir := ExpandConstant('{app}');
   Zip := ExpandConstant('{tmp}\') + ZipName(Ed);
   Log('판 ' + Ed + ', 폴더 ' + Dir);
-  if WizardSilent then Page := nil else Page.Show;
+  // 창 없는 설치에서는 마법사 쪽을 띄우지 않는다 (숨은 채로 메시지 처리만 맡는다). /PROGRESS 면 작은 진행 창만 띄운다
+  if not WizardSilent then Page.Show
+  else if HasSwitch('/PROGRESS') then ShowProgressForm();
   try
     Result := Download(Url, Zip);
     if Result <> '' then exit;
     Status('기존 등록을 푸는 중...');
     UnregisterPrevious(Dir);
     Status('압축을 푸는 중: ' + Dir);
-    if Page <> nil then Page.ProgressBar.Style := npbstMarquee;
+    UiMarquee(True);
     Result := Unzip(Zip, Dir, Names);
     if Result <> '' then exit;
     if not FileExists(Dir + '\' + OcxFile(Ed)) then
@@ -429,7 +498,8 @@ begin
     if (RegisterOcx(Ed, Dir, False) <> 0) or not RegKeyExists(HKCR, 'Hwpxpb.Editor\CLSID') then
       Result := OcxFile(Ed) + ' 등록에 실패했습니다. /LOG 로 설치 기록을 남겨 확인하세요.';
   finally
-    if Page <> nil then Page.Hide;
+    if not WizardSilent then Page.Hide;
+    if Form <> nil then begin Form.Close; Form.Free; Form := nil; end;
   end;
 end;
 

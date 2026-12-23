@@ -42,6 +42,7 @@ HwpxEditor-setup.exe /URL="ftp://서버/hwpx/" /EDITION=dotnet
 | `/DIR=` | 설치 폴더. 기본 `C:\hwpxpb`, 다시 설치하면 이전 폴더. 설치 중에는 폴더를 묻지 않음 |
 | `/EDITION=` | 생략하면 Windows 10 이상 `HwpxEditor-native.zip`, Windows 7·8 `HwpxEditor-native-win7.zip`. `.NET` 판은 `dotnet` 으로만 (`HwpxEditorOcx.zip`) |
 | `/VERYSILENT /SUPPRESSMSGBOXES` | 창 없이 설치 (실패하면 종료 코드 0 이 아님) |
+| `/PROGRESS` | 창 없는 설치에서도 버튼 없는 작은 진행 창(받은 양·단계)만 띄움. 끝나면 저절로 닫힘 |
 | `/LOG=` | 설치 기록 파일 |
 | `/?` | 사용법 |
 
