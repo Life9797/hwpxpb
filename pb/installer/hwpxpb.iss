@@ -1,5 +1,5 @@
 ﻿; HwpxEditor 설치 프로그램 (Inno Setup 6). 파일은 들어 있지 않고, /URL 에서 zip 을 받아 설치 폴더에 풀고 OCX 를 등록한다.
-;   HwpxEditor-setup.exe /URL="ftp://서버/hwpx/" [/DIR="C:\hwpxpb"] [/EDITION=dotnet]
+;   HwpxEditor-setup.exe /URL="ftp://서버/hwpx/" [/USER=아이디 /PASS=비밀번호] [/DIR="C:\hwpxpb"] [/EDITION=dotnet]
 ; 판: Windows 10 이상 HwpxEditor-native.zip, Windows 7·8 HwpxEditor-native-win7.zip (WebView2 109 포함).
 ;     .NET 판(HwpxEditorOcx.zip)은 명령줄 /EDITION=dotnet 으로만 설치한다.
 ; /URL 이 .zip 으로 끝나면 그 파일을, 아니면 그 폴더의 판별 zip 을 받는다 (ftp, http, https).
@@ -37,7 +37,7 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 #endif
 
 [Messages]
-HelpTextNote=%n[HwpxEditor 설치]%n받을 곳(필수):%n  /URL="ftp://서버/hwpx/"   폴더면 판에 맞는 zip 을 받습니다%n  /URL="http://서버/hwpx/HwpxEditor-native.zip"   zip 을 직접 지정%n설치 폴더: /DIR="D:\Apps\hwpxpb"   (기본 C:\hwpxpb, 다시 설치하면 이전 폴더)%n판: Windows 10 이상 C++ 판, Windows 7·8 C++ Win7 판(WebView2 109 포함)이 자동으로 골라집니다.%n  /EDITION=dotnet   .NET Framework 4.8 판 (명령줄로만)%n  /EDITION=native 또는 win7   C++ 판을 직접 고름%n창 없이: /VERYSILENT /SUPPRESSMSGBOXES   기록: /LOG="C:\hwpxpb-setup.log"%nPB 등 HwpxEditor 를 쓰는 프로그램을 닫고 설치하세요.
+HelpTextNote=%n[HwpxEditor 설치]%n받을 곳(필수):%n  /URL="ftp://서버/hwpx/"   폴더면 판에 맞는 zip 을 받습니다%n  /URL="http://서버/hwpx/HwpxEditor-native.zip"   zip 을 직접 지정%n계정: /USER=아이디 /PASS=비밀번호   (없으면 익명 FTP. 주소에 ftp://아이디:비밀번호@서버/ 로 써도 됨)%n설치 폴더: /DIR="D:\Apps\hwpxpb"   (기본 C:\hwpxpb, 다시 설치하면 이전 폴더)%n판: Windows 10 이상 C++ 판, Windows 7·8 C++ Win7 판(WebView2 109 포함)이 자동으로 골라집니다.%n  /EDITION=dotnet   .NET Framework 4.8 판 (명령줄로만)%n  /EDITION=native 또는 win7   C++ 판을 직접 고름%n창 없이: /VERYSILENT /SUPPRESSMSGBOXES   기록: /LOG="C:\hwpxpb-setup.log"%nPB 등 HwpxEditor 를 쓰는 프로그램을 닫고 설치하세요.
 
 [Code]
 const
@@ -49,11 +49,18 @@ const
   HTTP_QUERY_STATUS_CODE = 19;
   HTTP_QUERY_FLAG_NUMBER = $20000000;
   STATE_FILE = 'hwpxpb-setup.txt';
+  INTERNET_SERVICE_FTP = 1;
+  GENERIC_READ = $80000000;
+  FTP_TRANSFER_TYPE_BINARY = 2;
 
 function InternetOpen(Agent: String; AccessType: DWORD; Proxy: String; ProxyBypass: String; Flags: DWORD): THandle;
   external 'InternetOpenW@wininet.dll stdcall';
 function InternetOpenUrl(Session: THandle; Url: String; Headers: String; HeadersLength: DWORD; Flags: DWORD; Context: DWORD): THandle;
   external 'InternetOpenUrlW@wininet.dll stdcall';
+function InternetConnect(Session: THandle; Server: String; Port: Integer; User: String; Pass: String; Service: DWORD; Flags: DWORD; Context: DWORD): THandle;
+  external 'InternetConnectW@wininet.dll stdcall';
+function FtpOpenFile(Connect: THandle; FileName: String; Access: DWORD; Flags: DWORD; Context: DWORD): THandle;
+  external 'FtpOpenFileW@wininet.dll stdcall';
 function InternetReadFile(Handle: THandle; Buffer: AnsiString; ToRead: DWORD; var Read: DWORD): BOOL;
   external 'InternetReadFile@wininet.dll stdcall';
 function HttpQueryInfo(Request: THandle; InfoLevel: DWORD; var Buffer: DWORD; var BufferLength: DWORD; var Index: DWORD): BOOL;
@@ -101,21 +108,101 @@ begin
   if Page <> nil then Page.SetText(Msg, '');
 end;
 
+// %XX 를 글자로 (주소 안의 아이디·비밀번호)
+function UrlDecode(S: String): String;
+var
+  I: Integer;
+begin
+  Result := '';
+  I := 1;
+  while I <= Length(S) do
+  begin
+    if (S[I] = '%') and (I + 2 <= Length(S)) then
+    begin
+      Result := Result + Chr(StrToIntDef('$' + Copy(S, I + 1, 2), 63));
+      I := I + 3;
+    end else
+    begin
+      Result := Result + S[I];
+      I := I + 1;
+    end;
+  end;
+end;
+
+// 주소를 나눈다. 주소 안의 아이디:비밀번호@ 는 떼어 User/Pass 로 (로그·메시지에는 뗀 주소만 쓴다)
+procedure SplitUrl(Url: String; var Scheme, Host, Path, User, Pass, Clean: String; var Port: Integer);
+var
+  Rest, Auth: String;
+  P: Integer;
+begin
+  Scheme := ''; Host := ''; Path := '/'; User := ''; Pass := ''; Port := 0;
+  P := Pos('://', Url);
+  if P > 0 then begin Scheme := Lowercase(Copy(Url, 1, P - 1)); Rest := Copy(Url, P + 3, Length(Url)); end
+  else Rest := Url;
+  P := Pos('/', Rest);
+  if P > 0 then begin Path := Copy(Rest, P, Length(Rest)); Rest := Copy(Rest, 1, P - 1); end;
+  // 마지막 @ 앞이 아이디[:비밀번호]
+  P := Length(Rest);
+  while (P > 0) and (Rest[P] <> '@') do P := P - 1;
+  if P > 0 then
+  begin
+    Auth := Copy(Rest, 1, P - 1);
+    Rest := Copy(Rest, P + 1, Length(Rest));
+    P := Pos(':', Auth);
+    if P > 0 then begin User := UrlDecode(Copy(Auth, 1, P - 1)); Pass := UrlDecode(Copy(Auth, P + 1, Length(Auth))); end
+    else User := UrlDecode(Auth);
+  end;
+  Host := Rest;
+  P := Pos(':', Rest);
+  if P > 0 then begin Host := Copy(Rest, 1, P - 1); Port := StrToIntDef(Copy(Rest, P + 1, Length(Rest)), 0); end;
+  Clean := Scheme + '://' + Rest + Path;
+end;
+
 // URL 의 파일을 Dest 로 받는다. 오류면 설명을 돌려준다
 function Download(Url, Dest: String): String;
 var
-  Net, H: THandle;
+  Net, Conn, H: THandle;
   Buf: AnsiString;
   Got, Len, Idx, Code, Hi: DWORD;
   Total, Done: Int64;
   F: TFileStream;
+  Scheme, Host, Path, User, Pass, Clean: String;
+  Port: Integer;
 begin
   Result := '';
+  SplitUrl(Url, Scheme, Host, Path, User, Pass, Clean, Port);
+  // /USER, /PASS 가 주소 안의 계정보다 앞선다
+  if ExpandConstant('{param:USER|}') <> '' then User := ExpandConstant('{param:USER|}');
+  if ExpandConstant('{param:PASS|}') <> '' then Pass := ExpandConstant('{param:PASS|}');
+  Url := Clean;
+  if User <> '' then Log('받을 곳 ' + Clean + ' (계정 지정됨)') else Log('받을 곳 ' + Clean);
+  Conn := 0;
   Net := InternetOpen('HwpxEditor-setup', INTERNET_OPEN_TYPE_PRECONFIG, '', '', 0);
   if Net = 0 then begin Result := '인터넷 기능을 열 수 없습니다 (' + IntToStr(DLLGetLastError) + ')'; exit; end;
   try
-    H := InternetOpenUrl(Net, Url, '', 0, INTERNET_FLAG_RELOAD or INTERNET_FLAG_NO_CACHE_WRITE or INTERNET_FLAG_PASSIVE, 0);
-    if H = 0 then begin Result := '접속하지 못했습니다 (오류 ' + IntToStr(DLLGetLastError) + '): ' + Url; exit; end;
+    if Scheme = 'ftp' then
+    begin
+      // FTP 는 직접 로그인한다 (비밀번호에 @ : / 같은 글자가 있어도 된다). 계정이 없으면 익명
+      if User = '' then begin User := 'anonymous'; Pass := 'hwpxpb@'; end;
+      if Port = 0 then Port := 21;
+      Conn := InternetConnect(Net, Host, Port, User, Pass, INTERNET_SERVICE_FTP, INTERNET_FLAG_PASSIVE, 0);
+      if Conn = 0 then
+      begin
+        Code := DLLGetLastError;
+        if Code = 12014 then Result := 'FTP 로그인 실패: 아이디/비밀번호(/USER, /PASS)를 확인하세요 (오류 12014): ' + Clean
+        else Result := 'FTP 서버에 접속하지 못했습니다 (오류 ' + IntToStr(Code) + '): ' + Clean;
+        exit;
+      end;
+      H := FtpOpenFile(Conn, Path, GENERIC_READ, FTP_TRANSFER_TYPE_BINARY or INTERNET_FLAG_RELOAD, 0);
+      if H = 0 then begin Result := 'FTP 에서 파일을 열지 못했습니다 (오류 ' + IntToStr(DLLGetLastError) + '). 경로를 확인하세요: ' + Clean; exit; end;
+    end else
+    begin
+      if User <> '' then
+        Url := Scheme + '://' + User + ':' + Pass + '@' + Copy(Clean, Length(Scheme) + 4, Length(Clean));
+      H := InternetOpenUrl(Net, Url, '', 0, INTERNET_FLAG_RELOAD or INTERNET_FLAG_NO_CACHE_WRITE or INTERNET_FLAG_PASSIVE, 0);
+      Url := Clean;
+      if H = 0 then begin Result := '접속하지 못했습니다 (오류 ' + IntToStr(DLLGetLastError) + '): ' + Clean; exit; end;
+    end;
     try
       Total := -1;
       Len := 4; Idx := 0;
@@ -167,6 +254,7 @@ begin
       InternetCloseHandle(H);
     end;
   finally
+    if Conn <> 0 then InternetCloseHandle(Conn);
     InternetCloseHandle(Net);
   end;
 end;
@@ -317,7 +405,7 @@ begin
   end;
   Dir := ExpandConstant('{app}');
   Zip := ExpandConstant('{tmp}\') + ZipName(Ed);
-  Log('판 ' + Ed + ', 폴더 ' + Dir + ', 받을 곳 ' + Url);
+  Log('판 ' + Ed + ', 폴더 ' + Dir);
   if WizardSilent then Page := nil else Page.Show;
   try
     Result := Download(Url, Zip);
@@ -330,7 +418,7 @@ begin
     if Result <> '' then exit;
     if not FileExists(Dir + '\' + OcxFile(Ed)) then
     begin
-      Result := 'zip 에 ' + OcxFile(Ed) + ' 이(가) 없습니다. 받을 곳과 판을 확인하세요: ' + Url;
+      Result := 'zip 에 ' + OcxFile(Ed) + ' 이(가) 없습니다. 받을 곳과 판을 확인하세요: ' + ZipName(Ed);
       exit;
     end;
     SetArrayLength(State, GetArrayLength(Names) + 1);
