@@ -38,13 +38,14 @@ HwpxEditor-setup.exe /URL="ftp://서버/hwpx/" /EDITION=dotnet
 | 옵션 | 뜻 |
 |---|---|
 | `/URL=` (필수) | 받을 곳. 폴더면 판에 맞는 zip 이름을 붙여 받고, `.zip` 으로 끝나면 그 파일을 받음. ftp(패시브)·http·https |
+| `/USER=` `/PASS=` | FTP·웹 서버 계정. 없으면 익명 FTP. 주소에 `ftp://아이디:비밀번호@서버/` 로 써도 되지만 비밀번호에 `@ : /` 가 있으면 `/PASS=` 를 쓰세요. (`/PASSWORD=` 는 Inno Setup 의 설치 암호 옵션이라 FTP 에 쓰이지 않습니다) |
 | `/DIR=` | 설치 폴더. 기본 `C:\hwpxpb`, 다시 설치하면 이전 폴더. 설치 중에는 폴더를 묻지 않음 |
 | `/EDITION=` | 생략하면 Windows 10 이상 `HwpxEditor-native.zip`, Windows 7·8 `HwpxEditor-native-win7.zip`. `.NET` 판은 `dotnet` 으로만 (`HwpxEditorOcx.zip`) |
 | `/VERYSILENT /SUPPRESSMSGBOXES` | 창 없이 설치 (실패하면 종료 코드 0 이 아님) |
 | `/LOG=` | 설치 기록 파일 |
 | `/?` | 사용법 |
 
-- 계정이 필요한 FTP 는 `ftp://아이디:비밀번호@서버/hwpx/` 로 쓰지만 명령줄에 비밀번호가 보이므로 익명 읽기 전용을 권합니다.
+- 설치 프로그램이 남기는 기록·메시지에는 계정을 빼고 주소만 씁니다. 다만 `/LOG` 기록 첫머리의 "Setup command line" 줄은 Inno Setup 이 명령줄을 그대로 적으므로 `/PASS` 가 보입니다. 기록 파일을 공유하지 말고, 익명 또는 읽기 전용 계정을 권합니다.
 - 다시 설치하면 이전 등록을 풀고, 같은 이름의 파일·폴더를 지운 뒤 새로 풉니다. PB 등 HwpxEditor 를 쓰는 프로그램은 닫고 설치하세요.
 - 제거는 Windows "앱 및 기능"의 HwpxEditor. 등록을 풀고 설치할 때 푼 파일·폴더만 지웁니다.
 - 코드 서명이 없어 처음 실행할 때 SmartScreen 경고가 뜰 수 있습니다 ("추가 정보 → 실행").
